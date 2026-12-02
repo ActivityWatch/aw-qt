@@ -3,6 +3,8 @@
 import errno
 import socket
 
+import pytest
+
 from aw_qt.serverport import bind_error, describe_bind_error
 
 
@@ -14,7 +16,52 @@ def test_bind_error_none_when_port_is_free():
     assert bind_error(port) is None
 
 
+def test_bind_error_detects_open_listener():
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    try:
+        err = bind_error(listener.getsockname()[1])
+    finally:
+        listener.close()
+
+    assert err is not None
+    assert err.errno == errno.EADDRINUSE
+
+
+@pytest.mark.skipif(not socket.has_ipv6, reason="IPv6 is not available")
+def test_bind_error_checks_ipv6_listener():
+    listener = socket.socket(socket.AF_INET6)
+    try:
+        listener.bind(("::1", 0))
+    except OSError:
+        pytest.skip("IPv6 loopback is not available")
+    listener.listen(1)
+    try:
+        err = bind_error(listener.getsockname()[1], host="::1")
+    finally:
+        listener.close()
+
+    assert err is not None
+    assert err.errno == errno.EADDRINUSE
+
+
+@pytest.mark.skipif(not socket.has_ipv6, reason="IPv6 is not available")
+def test_ipv4_listener_does_not_block_ipv6_probe():
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    try:
+        err = bind_error(listener.getsockname()[1], host="::1")
+    finally:
+        listener.close()
+
+    assert err is None
+
+
 def test_bind_error_returns_bind_failure(monkeypatch):
+    monkeypatch.setattr("aw_qt.serverport._has_listener", lambda *args: False)
+
     def fail_bind(self, address):
         raise OSError(errno.EADDRINUSE, "in use")
 

@@ -588,11 +588,11 @@ class TrayIcon(QSystemTrayIcon):
             box.show()
 
         def show_server_port_unavailable_dialog(
-            module: Module, port: int, err: OSError
+            module: Module, host: str, port: int, err: OSError
         ) -> None:
             box = QMessageBox(self._parent)
             box.setIcon(QMessageBox.Icon.Critical)
-            box.setText(f"{module.name} can't start: port {port} is unavailable")
+            box.setText(f"{module.name} can't start: {host}:{port} is unavailable")
             box.setInformativeText(describe_bind_error(port, err))
             box.setDetailedText(module.read_log(self.testing))
 
@@ -637,14 +637,17 @@ class TrayIcon(QSystemTrayIcon):
                     self._restart_timestamps.pop(module.name, None)
                     continue
                 if module.name in SERVER_MODULES:
-                    port = module.get_server_port(self.testing)
-                    if port is not None:
-                        port_err = bind_error(port)
+                    address = module.get_server_address(self.testing)
+                    if address is not None:
+                        host, port = address
+                        port_err = bind_error(port, host=host)
                         if port_err is not None:
                             logger.error(
-                                f"{module.name} cannot bind port {port}: {port_err}"
+                                f"{module.name} cannot bind {host}:{port}: {port_err}"
                             )
-                            show_server_port_unavailable_dialog(module, port, port_err)
+                            show_server_port_unavailable_dialog(
+                                module, host, port, port_err
+                            )
                             module.stop()
                             self._restart_timestamps.pop(module.name, None)
                             continue

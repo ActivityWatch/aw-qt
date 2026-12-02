@@ -116,6 +116,19 @@ def _read_toml_port(path: str) -> Optional[int]:
     return None
 
 
+def _read_toml_address(path: str) -> Optional[str]:
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path) as f:
+            config = tomlkit.parse(f.read())
+        if "address" in config:
+            return str(config["address"])
+    except Exception as e:
+        logger.warning("Failed to read %s: %s", path, e)
+    return None
+
+
 def _read_section_port(path: str, section: str) -> Optional[int]:
     if not os.path.isfile(path):
         return None
@@ -128,6 +141,21 @@ def _read_section_port(path: str, section: str) -> Optional[int]:
     section_data = config.get(section, {})
     if "port" in section_data:
         return int(str(section_data["port"]))
+    return None
+
+
+def _read_section_host(path: str, section: str) -> Optional[str]:
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path) as f:
+            config = tomlkit.parse(f.read())
+    except Exception as e:
+        logger.warning("Failed to read %s: %s", path, e)
+        return None
+    section_data = config.get(section, {})
+    if "host" in section_data:
+        return str(section_data["host"])
     return None
 
 
@@ -172,6 +200,26 @@ def _read_server_rust_port(profile: str) -> Optional[int]:
             return port
     if _is_named_profile(profile):
         return _read_toml_port(
+            os.path.join(
+                _shared_root_config_dir("aw-server-rust"), f"config-{profile}.toml"
+            )
+        )
+    return None
+
+
+def _read_server_rust_host(profile: str) -> Optional[str]:
+    """Read the bind address from aw-server-rust config, None if not set."""
+    with _with_profile_env(profile):
+        config_dir = dirs.get_config_dir("aw-server-rust")
+        if _using_legacy_testing_root():
+            return _read_toml_address(
+                os.path.join(config_dir, f"config-{TESTING_PROFILE}.toml")
+            )
+        host = _read_toml_address(os.path.join(config_dir, "config.toml"))
+        if host is not None:
+            return host
+    if _is_named_profile(profile):
+        return _read_toml_address(
             os.path.join(
                 _shared_root_config_dir("aw-server-rust"), f"config-{profile}.toml"
             )
@@ -243,6 +291,23 @@ def _read_aw_server_port(profile: str) -> Optional[int]:
             _shared_root_config_dir("aw-server"), "aw-server.toml"
         )
         return _read_section_port(shared_path, f"server-{profile}")
+    return None
+
+
+def _read_aw_server_host(profile: str) -> Optional[str]:
+    """Read the bind host from aw-server (Python) config, None if not set."""
+    with _with_profile_env(profile):
+        config_path = os.path.join(dirs.get_config_dir("aw-server"), "aw-server.toml")
+        if _using_legacy_testing_root():
+            return _read_section_host(config_path, f"server-{TESTING_PROFILE}")
+        host = _read_section_host(config_path, "server")
+        if host is not None:
+            return host
+    if _is_named_profile(profile):
+        shared_path = os.path.join(
+            _shared_root_config_dir("aw-server"), "aw-server.toml"
+        )
+        return _read_section_host(shared_path, f"server-{profile}")
     return None
 
 

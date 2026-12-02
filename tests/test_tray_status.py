@@ -129,13 +129,20 @@ def test_server_module_with_unavailable_port_shows_dialog():
 
     with ExitStack() as stack:
         single_shot = enter_tray_patches(stack, module)
-        stack.enter_context(patch.object(module, "get_server_port", return_value=5600))
-        stack.enter_context(patch("aw_qt.trayicon.bind_error", return_value=err))
+        stack.enter_context(
+            patch.object(
+                module, "get_server_address", return_value=("127.0.0.1", 5600)
+            )
+        )
+        bind = stack.enter_context(
+            patch("aw_qt.trayicon.bind_error", return_value=err)
+        )
         box = stack.enter_context(patch("aw_qt.trayicon.QMessageBox"))
         stack.enter_context(patch("aw_qt.trayicon.QPushButton"))
         TrayIcon._build_rootmenu(tray)
         scheduled_status_callback(single_shot)()
 
+        bind.assert_called_once_with(5600, host="127.0.0.1")
         module.start.assert_not_called()
         module.stop.assert_called_once_with()
         box.return_value.show.assert_called_once()
@@ -150,7 +157,11 @@ def test_server_module_with_available_port_auto_restarts():
 
     with ExitStack() as stack:
         single_shot = enter_tray_patches(stack, module)
-        stack.enter_context(patch.object(module, "get_server_port", return_value=5600))
+        stack.enter_context(
+            patch.object(
+                module, "get_server_address", return_value=("127.0.0.1", 5600)
+            )
+        )
         stack.enter_context(patch("aw_qt.trayicon.bind_error", return_value=None))
         TrayIcon._build_rootmenu(tray)
         scheduled_status_callback(single_shot)()

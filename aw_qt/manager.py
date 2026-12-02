@@ -461,9 +461,26 @@ class Module:
                 return _read_aw_server_port(profile) or default_port
             return _read_server_rust_port(profile) or default_port
 
-    def get_server_port(self, testing: bool) -> Optional[int]:
-        """The configured port for server modules, None for other modules."""
-        return self._get_server_port(testing)
+    def _get_server_host(self, testing: bool) -> Optional[str]:
+        if self.name not in ("aw-server", "aw-server-rust"):
+            return None
+
+        from .config import _read_aw_server_host, _read_server_rust_host, _spawn_env_lock
+        from .profile import profile_from_env
+
+        with _spawn_env_lock:
+            profile = profile_from_env(testing)
+            if self.name == "aw-server":
+                return _read_aw_server_host(profile) or "localhost"
+            return _read_server_rust_host(profile) or "127.0.0.1"
+
+    def get_server_address(self, testing: bool) -> Optional[Tuple[str, int]]:
+        """The configured (host, port) for server modules, None otherwise."""
+        port = self._get_server_port(testing)
+        host = self._get_server_host(testing)
+        if port is None or host is None:
+            return None
+        return host, port
 
     def _probe_external_server(self, testing: bool, timeout: float = 0.2) -> bool:
         # Reprobe an adopted endpoint without config/environment lookup: callers

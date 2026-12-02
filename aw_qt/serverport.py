@@ -5,17 +5,35 @@ import socket
 from typing import Optional
 
 
+def _has_listener(host: str, port: int, family: int) -> bool:
+    """Whether something is accepting connections at host:port."""
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.25)
+        try:
+            return sock.connect_ex((host, port)) == 0
+        except OSError:
+            return False
+
+
 def bind_error(port: int, host: str = "127.0.0.1") -> Optional[OSError]:
     """Return the error a server would get binding host:port, or None if free.
 
-    The probe uses SO_REUSEADDR to match the servers' own bind behavior
-    (werkzeug sets allow_reuse_address), so TIME_WAIT sockets left behind by a
-    just-exited server do not cause a false positive.
+    Checks for an existing listener first: on Windows SO_REUSEADDR can let a
+    bind succeed over another listening socket, so binding alone is not a
+    reliable test. The bind probe then uses SO_REUSEADDR and listen() to match
+    the servers' own setup (werkzeug sets allow_reuse_address), which also
+    avoids false positives from TIME_WAIT sockets.
     """
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    connect_host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+    if _has_listener(connect_host, port, family):
+        return OSError(errno.EADDRINUSE, f"port {port} is already in use")
+
+    sock = socket.socket(family, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         sock.bind((host, port))
+        sock.listen(1)
     except OSError as e:
         return e
     finally:
