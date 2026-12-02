@@ -72,6 +72,17 @@ def test_bind_error_returns_bind_failure(monkeypatch):
     assert err.errno == errno.EADDRINUSE
 
 
+def test_bind_error_returns_socket_creation_error(monkeypatch):
+    def fail_socket(*args, **kwargs):
+        raise OSError(errno.EAFNOSUPPORT, "Address family not supported")
+
+    monkeypatch.setattr("aw_qt.serverport.socket.socket", fail_socket)
+
+    err = bind_error(5600, host="::1")
+    assert err is not None
+    assert err.errno == errno.EAFNOSUPPORT
+
+
 def test_describe_bind_error_port_in_use():
     message = describe_bind_error(5600, OSError(errno.EADDRINUSE, "in use"))
 

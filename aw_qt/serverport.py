@@ -7,12 +7,13 @@ from typing import Optional
 
 def _has_listener(host: str, port: int, family: int) -> bool:
     """Whether something is accepting connections at host:port."""
-    with socket.socket(family, socket.SOCK_STREAM) as sock:
-        sock.settimeout(0.25)
-        try:
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.25)
             return sock.connect_ex((host, port)) == 0
-        except OSError:
-            return False
+    except OSError:
+        # The bind probe below reports socket creation failures.
+        return False
 
 
 def bind_error(port: int, host: str = "127.0.0.1") -> Optional[OSError]:
@@ -29,9 +30,12 @@ def bind_error(port: int, host: str = "127.0.0.1") -> Optional[OSError]:
     if _has_listener(connect_host, port, family):
         return OSError(errno.EADDRINUSE, f"port {port} is already in use")
 
-    sock = socket.socket(family, socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
+        sock = socket.socket(family, socket.SOCK_STREAM)
+    except OSError as e:
+        return e
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind((host, port))
         sock.listen(1)
     except OSError as e:
