@@ -26,7 +26,12 @@ from PyQt6.QtWidgets import (
 )
 
 from . import autostart
-from .config import child_environment, dashboard_auth, persist_module_autostart
+from .config import (
+    SERVER_MODULES,
+    child_environment,
+    dashboard_auth,
+    persist_module_autostart,
+)
 from .manager import (
     NOTIFY_MODULE,
     NOTIFY_SETTINGS_KEY,
@@ -37,6 +42,7 @@ from .manager import (
     write_notify_enabled,
 )
 from .profile import DEFAULT_PROFILE, TESTING_PROFILE
+from .serverport import bind_error, describe_bind_error
 
 logger = logging.getLogger(__name__)
 
@@ -581,6 +587,27 @@ class TrayIcon(QSystemTrayIcon):
 
             box.show()
 
+        def show_server_port_unavailable_dialog(
+            module: Module, port: int, err: OSError
+        ) -> None:
+            box = QMessageBox(self._parent)
+            box.setIcon(QMessageBox.Icon.Critical)
+            box.setText(f"{module.name} can't start: port {port} is unavailable")
+            box.setInformativeText(describe_bind_error(port, err))
+            box.setDetailedText(module.read_log(self.testing))
+
+            restart_button = QPushButton("Restart", box)
+
+            def on_manual_restart() -> None:
+                self._restart_timestamps.pop(module.name, None)
+                self.manager.restart(module)
+
+            restart_button.clicked.connect(on_manual_restart)
+            box.addButton(restart_button, QMessageBox.ButtonRole.AcceptRole)
+            box.setStandardButtons(QMessageBox.StandardButton.Cancel)
+
+            box.show()
+
         def rebuild_modules_menu() -> None:
             for action in modulesMenu.actions():
                 if action.isEnabled():
@@ -609,6 +636,18 @@ class TrayIcon(QSystemTrayIcon):
                     # repeated failure. Mirrors the manual toggle/restart paths.
                     self._restart_timestamps.pop(module.name, None)
                     continue
+                if module.name in SERVER_MODULES:
+                    port = module.get_server_port(self.testing)
+                    if port is not None:
+                        port_err = bind_error(port)
+                        if port_err is not None:
+                            logger.error(
+                                f"{module.name} cannot bind port {port}: {port_err}"
+                            )
+                            show_server_port_unavailable_dialog(module, port, port_err)
+                            module.stop()
+                            self._restart_timestamps.pop(module.name, None)
+                            continue
                 recent = self._recent_restart_count(module.name)
                 if recent < self.MAX_AUTO_RESTARTS:
                     logger.info(

@@ -461,6 +461,10 @@ class Module:
                 return _read_aw_server_port(profile) or default_port
             return _read_server_rust_port(profile) or default_port
 
+    def get_server_port(self, testing: bool) -> Optional[int]:
+        """The configured port for server modules, None for other modules."""
+        return self._get_server_port(testing)
+
     def _probe_external_server(self, testing: bool, timeout: float = 0.2) -> bool:
         # Reprobe an adopted endpoint without config/environment lookup: callers
         # such as Manager.start may hold _notify_lock during is_alive().
