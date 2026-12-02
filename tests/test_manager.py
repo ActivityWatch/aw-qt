@@ -93,6 +93,36 @@ class TestModuleServerProbe:
         ):
             assert mod._get_server_port(testing=False) == 6601
 
+    def test_aw_server_uses_python_server_host(self):
+        mod = Module("aw-server", Path("/usr/bin/aw-server"), "system")
+
+        with (
+            patch("aw_qt.config._read_aw_server_host", return_value="::1"),
+            patch("aw_qt.config._read_server_rust_host", return_value="127.0.0.2"),
+        ):
+            assert mod._get_server_host(testing=False) == "::1"
+
+    def test_server_host_defaults(self):
+        aw = Module("aw-server", Path("/usr/bin/aw-server"), "system")
+        rust = Module("aw-server-rust", Path("/usr/bin/aw-server-rust"), "system")
+
+        assert aw._get_server_host(testing=True) == "localhost"
+        assert rust._get_server_host(testing=True) == "127.0.0.1"
+
+    def test_server_address_combines_host_and_port(self):
+        mod = Module("aw-server", Path("/usr/bin/aw-server"), "system")
+
+        with (
+            patch.object(mod, "_get_server_port", return_value=5600),
+            patch.object(mod, "_get_server_host", return_value="::1"),
+        ):
+            assert mod.get_server_address(testing=False) == ("::1", 5600)
+
+    def test_non_server_module_has_no_server_address(self):
+        mod = Module("aw-watcher-afk", Path("/usr/bin/aw-watcher-afk"), "system")
+
+        assert mod.get_server_address(testing=False) is None
+
     def test_probe_external_server_closes_response(self):
         mod = Module("aw-server", Path("/usr/bin/aw-server"), "system")
         response = MagicMock()
