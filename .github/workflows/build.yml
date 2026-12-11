@@ -15,13 +15,18 @@ concurrency:
 
 jobs:
   build:
-    name: Test on ${{ matrix.os }}
+    name: Test on ${{ matrix.os }} (py${{ matrix.python_version }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, windows-latest, macos-15]
         python_version: ['3.9']
+        include:
+          # PyQt6/Qt 6.12 (macOS 27 tray-click fix) needs Python >= 3.10,
+          # so build and test that macOS bundle too.
+          - os: macos-15
+            python_version: '3.12'
     steps:
     - uses: actions/checkout@v4
       with:
