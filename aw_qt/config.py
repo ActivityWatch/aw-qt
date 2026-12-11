@@ -99,9 +99,15 @@ def _is_named_profile(profile: str) -> bool:
 
 
 def _shared_root_config_dir(module: str) -> str:
-    """Config dir under the bare ``activitywatch/`` root, ignoring AW_PROFILE."""
+    """Config dir under the bare ``activitywatch/`` root, ignoring AW_PROFILE.
+
+    Only used to look for pre-isolation files, so it must not create the dir:
+    aw-core's ``get_config_dir`` does, and a named profile (e.g. the Research
+    Edition) would otherwise leave an empty ``activitywatch/`` tree behind.
+    """
+    get_config_dir = getattr(dirs.get_config_dir, "__wrapped__", dirs.get_config_dir)
     with _with_profile_env(DEFAULT_PROFILE):
-        return dirs.get_config_dir(module)
+        return get_config_dir(module)
 
 
 def _read_toml_port(path: str) -> Optional[int]:
