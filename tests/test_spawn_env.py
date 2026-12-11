@@ -71,3 +71,48 @@ def test_child_environment_is_a_detached_copy(monkeypatch):
     monkeypatch.setenv("AW_PROFILE", "other")
 
     assert env["AW_PROFILE"] == "work"
+
+
+def test_autostart_profile_does_not_observe_profile_rewrite(monkeypatch):
+    """The background "Start at login" probe must see the process's own profile.
+
+    ActivityWatch/aw-qt#167: in a named-profile session, a concurrent
+    ``_with_profile_env("default")`` lookup used to make the probe report the
+    default profile's login state.
+    """
+    from aw_qt import autostart
+
+    monkeypatch.setenv("AW_PROFILE", "research")
+
+    in_rewrite = threading.Event()
+    release = threading.Event()
+
+    def rewrite():
+        with _with_profile_env("default"):
+            in_rewrite.set()
+            assert release.wait(5), "rewrite was never released"
+
+    rewrite_thread = threading.Thread(target=rewrite, daemon=True)
+    rewrite_thread.start()
+    assert in_rewrite.wait(5), "rewrite never became active"
+    assert "AW_PROFILE" not in os.environ
+
+    result = {}
+
+    def probe():
+        result["profile"] = autostart._profile()
+
+    probe_thread = threading.Thread(target=probe, daemon=True)
+    probe_thread.start()
+    probe_thread.join(0.2)
+
+    assert "profile" not in result, (
+        "autostart._profile() observed the temporary AW_PROFILE rewrite; "
+        "it must block until the rewrite is restored"
+    )
+
+    release.set()
+    rewrite_thread.join(5)
+    probe_thread.join(5)
+
+    assert result["profile"] == "research"
