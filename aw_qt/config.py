@@ -1,7 +1,6 @@
 import logging
 import os
 import tempfile
-import threading
 from collections.abc import Mapping
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -10,7 +9,13 @@ import tomlkit
 from aw_core import dirs
 from aw_core.config import load_config_toml
 
-from .profile import DEFAULT_PROFILE, ENV_VAR, TESTING_PROFILE, is_testing
+from .profile import (
+    DEFAULT_PROFILE,
+    ENV_VAR,
+    TESTING_PROFILE,
+    _spawn_env_lock,
+    is_testing,
+)
 from .wayland import WAYLAND_WATCHERS, _WAYLAND_REPLACED_MODULES, _is_wayland
 
 logger = logging.getLogger(__name__)
@@ -35,8 +40,8 @@ autostart_on_first_run = false
 # wrong profile and point `aw-sync` at another instance
 # (ActivityWatch/aw-qt#144). Every temporary mutation and every environment
 # snapshot therefore share one lock, making a snapshot wholly-before or
-# wholly-after a mutation, never during one.
-_spawn_env_lock = threading.RLock()
+# wholly-after a mutation, never during one. The lock lives in ``profile`` so
+# ``autostart`` can share it without importing ``aw_core``.
 
 
 def child_environment() -> Dict[str, str]:
