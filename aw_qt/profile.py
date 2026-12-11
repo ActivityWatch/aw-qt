@@ -16,6 +16,7 @@ pre-isolation named-profile files are not orphaned.
 
 import os
 import re
+import threading
 from typing import Optional
 
 DEFAULT_PROFILE = "default"
@@ -26,6 +27,11 @@ TESTING_PROFILE = "testing"
 PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 ENV_VAR = "AW_PROFILE"
+
+#: Serializes every temporary ``AW_PROFILE`` rewrite and every read that must
+#: not observe one. Defined here rather than in ``config`` so ``autostart`` can
+#: take it without importing ``aw_core`` (see ``config`` for the full rationale).
+_spawn_env_lock = threading.RLock()
 
 
 def validate_profile(profile: str) -> str:

@@ -99,8 +99,7 @@ def _profile() -> str:
     background "Start at login" probe would otherwise see that rewrite and
     report the default profile's login state (ActivityWatch/aw-qt#167).
     """
-    from .config import _spawn_env_lock
-    from .profile import profile_from_env
+    from .profile import _spawn_env_lock, profile_from_env
 
     with _spawn_env_lock:
         return profile_from_env()

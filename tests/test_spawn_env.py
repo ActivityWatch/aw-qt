@@ -92,27 +92,34 @@ def test_autostart_profile_does_not_observe_profile_rewrite(monkeypatch):
             in_rewrite.set()
             assert release.wait(5), "rewrite was never released"
 
-    rewrite_thread = threading.Thread(target=rewrite, daemon=True)
-    rewrite_thread.start()
-    assert in_rewrite.wait(5), "rewrite never became active"
-    assert "AW_PROFILE" not in os.environ
-
     result = {}
+    probe_started = threading.Event()
 
     def probe():
+        probe_started.set()
         result["profile"] = autostart._profile()
 
+    rewrite_thread = threading.Thread(target=rewrite, daemon=True)
     probe_thread = threading.Thread(target=probe, daemon=True)
-    probe_thread.start()
-    probe_thread.join(0.2)
+    rewrite_thread.start()
+    try:
+        assert in_rewrite.wait(5), "rewrite never became active"
+        assert "AW_PROFILE" not in os.environ
 
-    assert "profile" not in result, (
-        "autostart._profile() observed the temporary AW_PROFILE rewrite; "
-        "it must block until the rewrite is restored"
-    )
+        probe_thread.start()
+        assert probe_started.wait(5), "probe thread never started"
+        probe_thread.join(0.2)
 
-    release.set()
-    rewrite_thread.join(5)
-    probe_thread.join(5)
+        assert "profile" not in result, (
+            "autostart._profile() observed the temporary AW_PROFILE rewrite; "
+            "it must block until the rewrite is restored"
+        )
+    finally:
+        # Release even on failure, so the rewrite thread restores AW_PROFILE
+        # before monkeypatch teardown rather than during a later test.
+        release.set()
+        rewrite_thread.join(5)
+        if probe_thread.is_alive():
+            probe_thread.join(5)
 
     assert result["profile"] == "research"
