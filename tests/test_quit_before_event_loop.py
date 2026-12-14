@@ -8,7 +8,8 @@ with "Another instance of aw-qt is already running". The bundle E2E restart
 check hit this on Linux CI, which has no system tray.
 
 Each case runs ``trayicon.run`` in a child process under the offscreen Qt
-platform, which reports no system tray, and signals it from a timer.
+platform, which reports no system tray, and signals it once it reaches the
+state under test: the first tray-wait step, or the open dialog.
 """
 
 import os
@@ -25,9 +26,34 @@ CHILD = textwrap.dedent(
     import os, signal, sys, threading, time
     from aw_qt import trayicon
 
+    sig = getattr(signal, os.environ["SIGNAL"])
+    phase = os.environ["PHASE"]
+    state = {"sent_in": None}
+
+    def send(where):
+        state["sent_in"] = where
+        os.kill(os.getpid(), sig)
+
     real_sleep = time.sleep
-    # Shorten the 10 x 1 s tray wait; keep it long enough to land a signal in.
-    trayicon.time.sleep = lambda s: real_sleep(float(os.environ["TRAY_WAIT_STEP"]))
+
+    def tray_wait_sleep(s):
+        # run() installs its signal handlers before the tray wait, so a signal
+        # sent from the first wait step lands in the wait itself.
+        if phase == "wait" and state["sent_in"] is None:
+            send("wait")
+        real_sleep(0.01)
+
+    trayicon.time.sleep = tray_wait_sleep
+
+    real_critical = trayicon.QMessageBox.critical
+
+    def critical(*args, **kwargs):
+        # Signal only once the modal dialog's own event loop is running.
+        if phase == "dialog":
+            threading.Timer(0.5, send, ("dialog",)).start()
+        return real_critical(*args, **kwargs)
+
+    trayicon.QMessageBox.critical = critical
 
     class Manager:
         stopped = 0
@@ -36,20 +62,17 @@ CHILD = textwrap.dedent(
             Manager.stopped += 1
 
     manager = Manager()
-    sig = getattr(signal, os.environ["SIGNAL"])
-    threading.Timer(float(os.environ["SIGNAL_AFTER"]), os.kill, (os.getpid(), sig)).start()
     try:
         code = trayicon.run(manager, testing=True, port=5666)
     except SystemExit as e:
         code = e.code
-    print(f"code={code} stopped={Manager.stopped}", flush=True)
+    print(f"code={code} stopped={Manager.stopped} sent_in={state['sent_in']}", flush=True)
     """
 )
 
 
-def run_child(sig: str, after: float, step: float) -> subprocess.CompletedProcess:
-    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", SIGNAL=sig)
-    env.update(SIGNAL_AFTER=str(after), TRAY_WAIT_STEP=str(step))
+def run_child(sig: str, phase: str) -> subprocess.CompletedProcess:
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", SIGNAL=sig, PHASE=phase)
     return subprocess.run(
         [sys.executable, "-c", CHILD],
         env=env,
@@ -61,20 +84,18 @@ def run_child(sig: str, after: float, step: float) -> subprocess.CompletedProces
 
 @pytest.mark.parametrize("sig", ["SIGTERM", "SIGINT"])
 def test_signal_during_no_tray_dialog_exits(sig):
-    # The 10 tray-wait steps take 0.1 s, so the signal lands in the dialog.
     try:
-        out = run_child(sig, after=2.0, step=0.01)
+        out = run_child(sig, "dialog")
     except subprocess.TimeoutExpired as e:
         pytest.fail(f"aw-qt ignored {sig} in the no-tray dialog: {e.stdout!r}")
     else:
-        assert "code=0 stopped=1" in out.stdout, out
+        assert "code=0 stopped=1 sent_in=dialog" in out.stdout, out
 
 
 def test_sigterm_during_tray_wait_exits_without_the_dialog():
-    # Each tray-wait step takes 0.5 s, so the signal lands in the wait loop.
     try:
-        out = run_child("SIGTERM", after=1.0, step=0.5)
+        out = run_child("SIGTERM", "wait")
     except subprocess.TimeoutExpired as e:
         pytest.fail(f"aw-qt ignored SIGTERM in the tray wait: {e.stdout!r}")
     else:
-        assert "code=0 stopped=1" in out.stdout, out
+        assert "code=0 stopped=1 sent_in=wait" in out.stdout, out
