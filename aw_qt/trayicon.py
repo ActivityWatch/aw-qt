@@ -18,6 +18,7 @@ from PyQt6.QtGui import QAction, QIcon
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWidgets import (
     QApplication,
+    QDialog,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -690,7 +691,14 @@ class TrayIcon(QSystemTrayIcon):
                 add_module_menuitem(module)
 
 
+# Set by exit(). QApplication.quit() does nothing until app.exec() runs, so a
+# SIGTERM/SIGINT during the system-tray wait or its error dialog in run() would
+# stop the modules but leave aw-qt running, holding its single-instance lock.
+_quit_requested = False
+
+
 def exit(manager: Manager) -> None:
+    global _quit_requested
     # TODO: Do cleanup actions
     # TODO: Save state for resume
     print("Shutdown initiated, stopping all services...")
@@ -698,6 +706,14 @@ def exit(manager: Manager) -> None:
     # Terminate entire process group, just in case.
     # os.killpg(0, signal.SIGINT)
 
+    _quit_requested = True
+    # A modal dialog (e.g. the "no system tray" error) runs its own event loop;
+    # end it so run() can return.
+    modal = QApplication.activeModalWidget()
+    if isinstance(modal, QDialog):
+        modal.reject()
+    elif modal is not None:
+        modal.close()
     QApplication.quit()
 
 
@@ -756,6 +772,8 @@ def run(
             time.sleep(1)
             # Process events so Qt can detect tray availability changes
             app.processEvents()
+            if _quit_requested:
+                return 0
             if QSystemTrayIcon.isSystemTrayAvailable():
                 logger.info(f"System tray became available after {i + 1}s")
                 break
@@ -765,6 +783,8 @@ def run(
                 "Systray",
                 "I couldn't detect any system tray on this system. Either get one or run the ActivityWatch modules from the console.",
             )
+            if _quit_requested:
+                return 0
             sys.exit(1)
 
     if sys.platform == "darwin":
@@ -794,5 +814,7 @@ def run(
     QApplication.setQuitOnLastWindowClosed(False)
 
     logger.info("Initialized aw-qt and trayicon successfully")
+    if _quit_requested:
+        return 0  # signalled while the tray was being set up
     # Run the application, blocks until quit
     return app.exec()
