@@ -66,7 +66,8 @@ def test_signal_during_no_tray_dialog_exits(sig):
         out = run_child(sig, after=2.0, step=0.01)
     except subprocess.TimeoutExpired as e:
         pytest.fail(f"aw-qt ignored {sig} in the no-tray dialog: {e.stdout!r}")
-    assert "code=0 stopped=1" in out.stdout, out
+    else:
+        assert "code=0 stopped=1" in out.stdout, out
 
 
 def test_sigterm_during_tray_wait_exits_without_the_dialog():
@@ -75,4 +76,5 @@ def test_sigterm_during_tray_wait_exits_without_the_dialog():
         out = run_child("SIGTERM", after=1.0, step=0.5)
     except subprocess.TimeoutExpired as e:
         pytest.fail(f"aw-qt ignored SIGTERM in the tray wait: {e.stdout!r}")
-    assert "code=0 stopped=1" in out.stdout, out
+    else:
+        assert "code=0 stopped=1" in out.stdout, out
