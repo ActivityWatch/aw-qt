@@ -51,6 +51,9 @@ CHILD = textwrap.dedent(
         # Signal only once the modal dialog's own event loop is running.
         if phase == "dialog":
             threading.Timer(0.5, send, ("dialog",)).start()
+        elif phase == "pre-dialog":
+            # After run()'s last check, before the dialog's loop exists.
+            send("pre-dialog")
         return real_critical(*args, **kwargs)
 
     trayicon.QMessageBox.critical = critical
@@ -99,3 +102,14 @@ def test_sigterm_during_tray_wait_exits_without_the_dialog():
         pytest.fail(f"aw-qt ignored SIGTERM in the tray wait: {e.stdout!r}")
     else:
         assert "code=0 stopped=1 sent_in=wait" in out.stdout, out
+
+
+def test_signal_just_before_the_no_tray_dialog_exits():
+    # The signal is handled after run()'s last check but before the dialog's
+    # event loop runs, so only the 0 ms re-check inside that loop can end it.
+    try:
+        out = run_child("SIGTERM", "pre-dialog")
+    except subprocess.TimeoutExpired as e:
+        pytest.fail(f"aw-qt ignored SIGTERM just before the no-tray dialog: {e.stdout!r}")
+    else:
+        assert "code=0 stopped=1 sent_in=pre-dialog" in out.stdout, out

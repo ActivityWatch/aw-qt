@@ -707,6 +707,10 @@ def exit(manager: Manager) -> None:
     # os.killpg(0, signal.SIGINT)
 
     _quit_requested = True
+    _end_event_loops()
+
+
+def _end_event_loops() -> None:
     # A modal dialog (e.g. the "no system tray" error) runs its own event loop;
     # end it so run() can return.
     modal = QApplication.activeModalWidget()
@@ -715,6 +719,18 @@ def exit(manager: Manager) -> None:
     elif modal is not None:
         modal.close()
     QApplication.quit()
+
+
+def _honour_pending_quit() -> None:
+    """Scheduled with a 0 ms timer before a blocking event loop starts.
+
+    A signal handled after the last ``_quit_requested`` check but before the
+    loop runs would otherwise be lost: QApplication.quit() is a no-op outside
+    a running loop and there is no modal dialog to reject yet. The timer fires
+    once the loop (the dialog's or app.exec()'s) is running, and ends it.
+    """
+    if _quit_requested:
+        _end_event_loops()
 
 
 def run(
@@ -778,6 +794,9 @@ def run(
                 logger.info(f"System tray became available after {i + 1}s")
                 break
         else:
+            if _quit_requested:
+                return 0
+            QtCore.QTimer.singleShot(0, _honour_pending_quit)
             QMessageBox.critical(
                 widget,
                 "Systray",
@@ -816,5 +835,6 @@ def run(
     logger.info("Initialized aw-qt and trayicon successfully")
     if _quit_requested:
         return 0  # signalled while the tray was being set up
+    QtCore.QTimer.singleShot(0, _honour_pending_quit)
     # Run the application, blocks until quit
     return app.exec()
