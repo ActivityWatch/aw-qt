@@ -113,3 +113,20 @@ def test_signal_just_before_the_no_tray_dialog_exits():
         pytest.fail(f"aw-qt ignored SIGTERM just before the no-tray dialog: {e.stdout!r}")
     else:
         assert "code=0 stopped=1 sent_in=pre-dialog" in out.stdout, out
+
+
+def test_run_resets_a_quit_left_over_from_an_earlier_exit(monkeypatch):
+    from aw_qt import trayicon
+
+    monkeypatch.setattr(trayicon, "_quit_requested", True)
+
+    class Stop(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise Stop
+
+    monkeypatch.setattr(trayicon, "QApplication", stop)
+    with pytest.raises(Stop):
+        trayicon.run(object())
+    assert trayicon._quit_requested is False

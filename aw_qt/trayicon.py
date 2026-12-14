@@ -740,6 +740,8 @@ def run(
     profile: str = DEFAULT_PROFILE,
     persist_toggles: bool = True,
 ) -> Any:
+    global _quit_requested
+    _quit_requested = False  # scope it to this run: exit() may have run earlier
     logger.info("Creating trayicon...")
     # print(QIcon.themeSearchPaths())
 
