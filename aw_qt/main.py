@@ -54,8 +54,16 @@ def _install_startup_signal_handlers(manager: Manager) -> threading.Event:
         if handling:
             return
         handling = True
-        logger.info("Received signal %s during startup, stopping all modules", signum)
-        manager.stop_all()
+        # Do not log from here. A signal can land while this thread is inside a
+        # log write, and any log call now raises "reentrant call inside
+        # BufferedWriter" until the handler returns. stop_all() and
+        # Module.stop() log too, so silence logging for the shutdown instead of
+        # letting that exception skip the stop.
+        logging.disable(logging.CRITICAL)
+        try:
+            manager.stop_all()
+        finally:
+            logging.disable(logging.NOTSET)
         if manager.defer_exit_if_launching():
             exit_requested.set()
             return

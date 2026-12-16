@@ -164,7 +164,10 @@ def test_signal_during_autostart_leaves_no_children(sig, child, mode, tmp_path):
             )
         # Before the fix: -15 (SIGTERM) or a KeyboardInterrupt traceback, and
         # the synthetic module keeps running.
-        assert proc.returncode == 0, (proc.returncode, (tmp_path / "out.txt").read_text())
+        assert proc.returncode == 0, (
+            proc.returncode,
+            (tmp_path / "out.txt").read_text(),
+        )
         # The in-launch child records the pid it was spawned with; the script's
         # own pidfile can be missing or half-written if it was stopped early.
         launch_pidfile = tmp_path / "child.pid.launch"
@@ -180,3 +183,46 @@ def test_signal_during_autostart_leaves_no_children(sig, child, mode, tmp_path):
                     os.kill(int(f.read_text()), signal.SIGKILL)
                 except (ProcessLookupError, ValueError):
                     pass
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_handler_stops_modules_even_if_logging_is_reentrant(sig, monkeypatch, caplog):
+    """A signal inside a log write makes every log call from the handler raise
+    ``RuntimeError: reentrant call inside <_io.BufferedWriter>``. ``stop_all()``
+    logs (``Module.stop`` does), so the handler must not let that skip the
+    stop, or the spawned modules are orphaned."""
+    import logging
+    from unittest.mock import MagicMock
+
+    import aw_qt.main  # noqa: F401  (the package re-exports the click command)
+
+    caplog.set_level(logging.DEBUG)  # records must reach Logger._log
+    aw_main = sys.modules["aw_qt.main"]
+    stopped = []
+
+    def stop_all():
+        # What Module.stop() does before terminate().
+        logging.getLogger("aw_qt.manager").info("Stopping module aw-fake-watcher")
+        stopped.append(True)
+
+    manager = MagicMock()
+    manager.stop_all.side_effect = stop_all
+    manager.defer_exit_if_launching.return_value = False
+
+    def reentrant(*_args, **_kwargs):
+        raise RuntimeError("reentrant call inside <_io.BufferedWriter name='<stderr>'>")
+
+    monkeypatch.setattr(logging.Logger, "_log", reentrant)
+    old = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        aw_main._install_startup_signal_handlers(manager)
+        handler = signal.getsignal(sig)
+        with pytest.raises(SystemExit) as exc:
+            handler(sig, None)
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+
+    assert exc.value.code == 0
+    assert stopped == [True]
+    assert logging.root.manager.disable == logging.NOTSET  # logging re-enabled
