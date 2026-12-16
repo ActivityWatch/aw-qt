@@ -89,9 +89,12 @@ CHILD_IN_LAUNCH = textwrap.dedent(
 
     class SignallingPopen(real_popen):
         def __init__(self, *args, **kwargs):
+            if os.environ.get("BEFORE_FORK"):
+                os.kill(os.getpid(), sig)  # launch admitted, child not forked yet
             super().__init__(*args, **kwargs)
             Path(os.environ["PIDFILE"] + ".launch").write_text(str(self.pid))
-            os.kill(os.getpid(), sig)  # handler runs before started is set
+            if not os.environ.get("BEFORE_FORK"):
+                os.kill(os.getpid(), sig)  # handler runs before started is set
 
     settings = SimpleNamespace(
         autostart_modules=["aw-fake-watcher"], port=None, autostart_on_first_run=False
@@ -115,16 +118,22 @@ def _alive(pid: int) -> bool:
 
 
 @pytest.mark.parametrize(
-    "child", [CHILD, CHILD_IN_LAUNCH], ids=["after-spawn", "in-launch"]
+    "child,before_fork",
+    [(CHILD, ""), (CHILD_IN_LAUNCH, ""), (CHILD_IN_LAUNCH, "1")],
+    ids=["after-spawn", "in-launch", "before-fork"],
 )
 @pytest.mark.parametrize("sig", ["SIGTERM", "SIGINT"])
-def test_signal_during_autostart_leaves_no_children(sig, child, tmp_path):
+def test_signal_during_autostart_leaves_no_children(sig, child, before_fork, tmp_path):
     pidfile = tmp_path / "child.pid"
     script = tmp_path / "aw-fake-watcher"
     script.write_text(f"#!/bin/sh\necho $$ > {pidfile}\nexec sleep 60\n")
     script.chmod(0o755)
 
     env = dict(os.environ, SIGNAL=sig, FAKE_MODULE=str(script), PIDFILE=str(pidfile))
+    if before_fork:
+        env["BEFORE_FORK"] = before_fork
+    else:
+        env.pop("BEFORE_FORK", None)
     try:
         # Output goes to files, not pipes: a surviving module would inherit the
         # pipe and keep ``run`` waiting on it, hiding the failure as a hang.

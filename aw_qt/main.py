@@ -44,11 +44,16 @@ def _install_startup_signal_handlers(manager: Manager) -> threading.Event:
     finishes and ``main()`` exits right after autostart.
     """
     exit_requested = threading.Event()
+    handling = False
 
     def _handler(signum: int, _frame: object) -> None:
-        # A repeated signal must not re-enter and cut the shutdown short.
-        for s in (signal.SIGINT, signal.SIGTERM):
-            signal.signal(s, signal.SIG_IGN)
+        nonlocal handling
+        # A repeated signal must not re-enter and cut the shutdown short. Do
+        # not use SIG_IGN for this: children inherit ignored dispositions
+        # across exec, and a module spawned after it would ignore SIGTERM.
+        if handling:
+            return
+        handling = True
         logger.info("Received signal %s during startup, stopping all modules", signum)
         manager.stop_all()
         if manager.defer_exit_if_launching():
