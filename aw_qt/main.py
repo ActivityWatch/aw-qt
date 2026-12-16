@@ -26,7 +26,7 @@ from .profile import (
 logger = logging.getLogger(__name__)
 
 
-def _install_startup_signal_handlers(manager: Manager) -> None:
+def _install_startup_signal_handlers(manager: Manager) -> threading.Event:
     """Stop the modules on SIGTERM/SIGINT from the moment they can exist.
 
     ``trayicon.run()`` installs its own handlers, but only after autostart has
@@ -36,15 +36,29 @@ def _install_startup_signal_handlers(manager: Manager) -> None:
     ``main()`` wherever it was, including the --no-gui wait. Shutdown is
     shutdown-aware (``Manager._shutting_down``), so a module being spawned
     right now is retired instead of orphaned.
+
+    A signal landing while this thread is inside a module launch (after
+    ``Popen`` returned, before the module is marked started) cannot stop that
+    child yet. There the handler only stops everything else and records the
+    request in the returned event; the launch retires its own child when it
+    finishes and ``main()`` exits right after autostart.
     """
+    exit_requested = threading.Event()
 
     def _handler(signum: int, _frame: object) -> None:
+        # A repeated signal must not re-enter and cut the shutdown short.
+        for s in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(s, signal.SIG_IGN)
         logger.info("Received signal %s during startup, stopping all modules", signum)
         manager.stop_all()
+        if manager.defer_exit_if_launching():
+            exit_requested.set()
+            return
         sys.exit(0)
 
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, _handler)
+    return exit_requested
 
 
 def _acquire_single_instance_lock(profile: str) -> QLockFile:
@@ -172,11 +186,14 @@ def main(
         autostart.ensure_enabled_on_first_run()
 
     manager = Manager(testing=testing)
-    _install_startup_signal_handlers(manager)
+    startup_exit_requested = _install_startup_signal_handlers(manager)
     manager.autostart(_autostart_modules, port=port)
     if autostart_modules is None:
         # An explicit --autostart-modules list overrides the opt-in notify path too
         manager.autostart_notify_if_enabled(port)
+    if startup_exit_requested.is_set():
+        # A startup signal arrived mid-launch; the launch retired its child.
+        sys.exit(0)
 
     if not no_gui and not interactive_cli:
         from . import trayicon  # pylint: disable=import-outside-toplevel

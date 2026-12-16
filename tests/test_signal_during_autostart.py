@@ -65,6 +65,47 @@ CHILD = textwrap.dedent(
 )
 
 
+# Same real main()/Manager/Module path, but the signal lands inside the launch:
+# right after ``Popen`` returns, before ``Module.started`` is set. Exiting there
+# orphans the child, since stop() ignores a module that is not yet started.
+CHILD_IN_LAUNCH = textwrap.dedent(
+    """
+    import os, signal, subprocess, sys
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import aw_qt.main
+    from aw_qt.manager import Manager, Module
+
+    aw_main = sys.modules["aw_qt.main"]
+    sig = getattr(signal, os.environ["SIGNAL"])
+    fake = Module("aw-fake-watcher", Path(os.environ["FAKE_MODULE"]), "system")
+
+    def discover(self):
+        self.modules = [fake]
+
+    real_popen = subprocess.Popen
+
+    class SignallingPopen(real_popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            Path(os.environ["PIDFILE"] + ".launch").write_text(str(self.pid))
+            os.kill(os.getpid(), sig)  # handler runs before started is set
+
+    settings = SimpleNamespace(
+        autostart_modules=["aw-fake-watcher"], port=None, autostart_on_first_run=False
+    )
+    with patch.object(Manager, "discover_modules", discover), patch.object(
+        subprocess, "Popen", SignallingPopen
+    ), patch.object(aw_main, "AwQtSettings", lambda **kw: settings), patch.object(
+        aw_main, "_acquire_single_instance_lock", lambda profile: None
+    ), patch.object(aw_main, "setup_logging", lambda *a, **kw: None):
+        aw_main.main.main(["--testing", "--no-gui"], standalone_mode=False)
+    """
+)
+
+
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -73,8 +114,11 @@ def _alive(pid: int) -> bool:
     return True
 
 
+@pytest.mark.parametrize(
+    "child", [CHILD, CHILD_IN_LAUNCH], ids=["after-spawn", "in-launch"]
+)
 @pytest.mark.parametrize("sig", ["SIGTERM", "SIGINT"])
-def test_signal_during_autostart_leaves_no_children(sig, tmp_path):
+def test_signal_during_autostart_leaves_no_children(sig, child, tmp_path):
     pidfile = tmp_path / "child.pid"
     script = tmp_path / "aw-fake-watcher"
     script.write_text(f"#!/bin/sh\necho $$ > {pidfile}\nexec sleep 60\n")
@@ -86,7 +130,7 @@ def test_signal_during_autostart_leaves_no_children(sig, tmp_path):
         # pipe and keep ``run`` waiting on it, hiding the failure as a hang.
         with open(tmp_path / "out.txt", "w") as out:
             proc = subprocess.run(
-                [sys.executable, "-c", CHILD],
+                [sys.executable, "-c", child],
                 env=env,
                 stdout=out,
                 stderr=subprocess.STDOUT,
@@ -95,14 +139,18 @@ def test_signal_during_autostart_leaves_no_children(sig, tmp_path):
         # Before the fix: -15 (SIGTERM) or a KeyboardInterrupt traceback, and
         # the synthetic module keeps running.
         assert proc.returncode == 0, (proc.returncode, (tmp_path / "out.txt").read_text())
-        pid = int(pidfile.read_text())
+        # The in-launch child records the pid it was spawned with; the script's
+        # own pidfile can be missing or half-written if it was stopped early.
+        launch_pidfile = tmp_path / "child.pid.launch"
+        pid = int((launch_pidfile if launch_pidfile.exists() else pidfile).read_text())
         deadline = time.monotonic() + 5
         while _alive(pid) and time.monotonic() < deadline:
             time.sleep(0.05)
         assert not _alive(pid), f"module {pid} survived {sig} during autostart"
     finally:
-        if pidfile.exists():
-            try:
-                os.kill(int(pidfile.read_text()), signal.SIGKILL)
-            except (ProcessLookupError, ValueError):
-                pass
+        for f in (pidfile, tmp_path / "child.pid.launch"):
+            if f.exists():
+                try:
+                    os.kill(int(f.read_text()), signal.SIGKILL)
+                except (ProcessLookupError, ValueError):
+                    pass
