@@ -182,7 +182,7 @@ def test_signal_during_autostart_leaves_no_children(sig, child, mode, tmp_path):
                 try:
                     os.kill(int(f.read_text()), signal.SIGKILL)
                 except (ProcessLookupError, ValueError):
-                    pass
+                    pass  # already gone, or the pid file was never fully written
 
 
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
