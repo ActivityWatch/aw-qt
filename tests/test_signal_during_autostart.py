@@ -1,0 +1,108 @@
+"""SIGTERM/SIGINT while ``manager.autostart()`` is running must stop the modules.
+
+``main()`` spawned the server and watchers before any signal handler existed;
+``trayicon.run()`` installs its own only afterwards. A SIGTERM in that window
+killed aw-qt with -15 and left the children running (ActivityWatch/aw-qt#170,
+seen as "5 child process(es) survived SIGTERM after the restart" on the
+research Qt macOS bundle legs).
+
+The child runs the real ``aw_qt.main.main`` and real ``Manager``/``Module``
+spawn code with one synthetic module, and signals itself right after autostart
+has spawned it, while the rest of startup is still pending.
+"""
+
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import time
+
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+
+CHILD = textwrap.dedent(
+    """
+    import os, signal, sys, time
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import aw_qt.main  # the package re-exports the click command as ``main``
+    from aw_qt.manager import Manager, Module
+
+    aw_main = sys.modules["aw_qt.main"]
+    sig = getattr(signal, os.environ["SIGNAL"])
+    fake = Module("aw-fake-watcher", Path(os.environ["FAKE_MODULE"]), "system")
+
+    def discover(self):
+        self.modules = [fake]
+
+    real_autostart = Manager.autostart
+
+    def slow_autostart(self, *args, **kwargs):
+        real_autostart(self, *args, **kwargs)
+        # Let the module reach its script (it records its pid), so the test
+        # can tell a stopped module from one that never ran.
+        pidfile = Path(os.environ["PIDFILE"])
+        deadline = time.monotonic() + 5
+        while not pidfile.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        os.kill(os.getpid(), sig)  # signal lands while startup is still running
+        time.sleep(30)  # the rest of startup; must be interrupted by the signal
+
+    settings = SimpleNamespace(
+        autostart_modules=["aw-fake-watcher"], port=5666, autostart_on_first_run=False
+    )
+    with patch.object(Manager, "discover_modules", discover), patch.object(
+        Manager, "autostart", slow_autostart
+    ), patch.object(aw_main, "AwQtSettings", lambda **kw: settings), patch.object(
+        aw_main, "_acquire_single_instance_lock", lambda profile: None
+    ), patch.object(aw_main, "setup_logging", lambda *a, **kw: None):
+        aw_main.main.main(["--testing", "--no-gui"], standalone_mode=False)
+    """
+)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGINT"])
+def test_signal_during_autostart_leaves_no_children(sig, tmp_path):
+    pidfile = tmp_path / "child.pid"
+    script = tmp_path / "aw-fake-watcher"
+    script.write_text(f"#!/bin/sh\necho $$ > {pidfile}\nexec sleep 60\n")
+    script.chmod(0o755)
+
+    env = dict(os.environ, SIGNAL=sig, FAKE_MODULE=str(script), PIDFILE=str(pidfile))
+    try:
+        # Output goes to files, not pipes: a surviving module would inherit the
+        # pipe and keep ``run`` waiting on it, hiding the failure as a hang.
+        with open(tmp_path / "out.txt", "w") as out:
+            proc = subprocess.run(
+                [sys.executable, "-c", CHILD],
+                env=env,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                timeout=30,
+            )
+        # Before the fix: -15 (SIGTERM) or a KeyboardInterrupt traceback, and
+        # the synthetic module keeps running.
+        assert proc.returncode == 0, (proc.returncode, (tmp_path / "out.txt").read_text())
+        pid = int(pidfile.read_text())
+        deadline = time.monotonic() + 5
+        while _alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _alive(pid), f"module {pid} survived {sig} during autostart"
+    finally:
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+            except (ProcessLookupError, ValueError):
+                pass

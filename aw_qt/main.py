@@ -26,6 +26,27 @@ from .profile import (
 logger = logging.getLogger(__name__)
 
 
+def _install_startup_signal_handlers(manager: Manager) -> None:
+    """Stop the modules on SIGTERM/SIGINT from the moment they can exist.
+
+    ``trayicon.run()`` installs its own handlers, but only after autostart has
+    spawned the server and watchers. A signal in that window used Python's
+    default handler: aw-qt died with -15 and its children kept running
+    (ActivityWatch/aw-qt#170). Raising SystemExit from the handler unwinds
+    ``main()`` wherever it was, including the --no-gui wait. Shutdown is
+    shutdown-aware (``Manager._shutting_down``), so a module being spawned
+    right now is retired instead of orphaned.
+    """
+
+    def _handler(signum: int, _frame: object) -> None:
+        logger.info("Received signal %s during startup, stopping all modules", signum)
+        manager.stop_all()
+        sys.exit(0)
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, _handler)
+
+
 def _acquire_single_instance_lock(profile: str) -> QLockFile:
     """Ensure only one instance of aw-qt runs at a time.
 
@@ -151,6 +172,7 @@ def main(
         autostart.ensure_enabled_on_first_run()
 
     manager = Manager(testing=testing)
+    _install_startup_signal_handlers(manager)
     manager.autostart(_autostart_modules, port=port)
     if autostart_modules is None:
         # An explicit --autostart-modules list overrides the opt-in notify path too
