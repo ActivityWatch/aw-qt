@@ -213,7 +213,7 @@ def main(
         )
     elif interactive_cli:
         # just an experiment, don't really see the use right now
-        _interactive_cli(manager)
+        _interactive_cli(manager, startup_exit_requested)
         error_code = 0
     else:
         # wait for signal to quit
@@ -232,8 +232,8 @@ def main(
     sys.exit(error_code)
 
 
-def _interactive_cli(manager: Manager) -> None:
-    while True:
+def _interactive_cli(manager: Manager, exit_requested: threading.Event) -> None:
+    while not exit_requested.is_set():
         answer = input("> ")
         if answer == "q":
             break

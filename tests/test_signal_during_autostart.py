@@ -88,23 +88,31 @@ CHILD_IN_LAUNCH = textwrap.dedent(
     real_popen = subprocess.Popen
 
     class SignallingPopen(real_popen):
-        def __init__(self, *args, **kwargs):
-            if os.environ.get("BEFORE_FORK"):
+        def __init__(self, args, *a, **kw):
+            # Only the synthetic module: main() also spawns e.g. syslog on macOS.
+            ours = args[0] == os.environ["FAKE_MODULE"]
+            if ours and os.environ.get("BEFORE_FORK"):
                 os.kill(os.getpid(), sig)  # launch admitted, child not forked yet
-            super().__init__(*args, **kwargs)
-            Path(os.environ["PIDFILE"] + ".launch").write_text(str(self.pid))
-            if not os.environ.get("BEFORE_FORK"):
-                os.kill(os.getpid(), sig)  # handler runs before started is set
+            super().__init__(args, *a, **kw)
+            if ours:
+                Path(os.environ["PIDFILE"] + ".launch").write_text(str(self.pid))
+                if not os.environ.get("BEFORE_FORK"):
+                    os.kill(os.getpid(), sig)  # handler runs before started is set
 
+    # INTERACTIVE: start the module from the -i prompt instead of autostart.
+    interactive = bool(os.environ.get("INTERACTIVE"))
     settings = SimpleNamespace(
-        autostart_modules=["aw-fake-watcher"], port=None, autostart_on_first_run=False
+        autostart_modules=[] if interactive else ["aw-fake-watcher"],
+        port=None,
+        autostart_on_first_run=False,
     )
+    argv = ["--testing", "-i"] if interactive else ["--testing", "--no-gui"]
     with patch.object(Manager, "discover_modules", discover), patch.object(
         subprocess, "Popen", SignallingPopen
     ), patch.object(aw_main, "AwQtSettings", lambda **kw: settings), patch.object(
         aw_main, "_acquire_single_instance_lock", lambda profile: None
     ), patch.object(aw_main, "setup_logging", lambda *a, **kw: None):
-        aw_main.main.main(["--testing", "--no-gui"], standalone_mode=False)
+        aw_main.main.main(argv, standalone_mode=False)
     """
 )
 
@@ -118,22 +126,27 @@ def _alive(pid: int) -> bool:
 
 
 @pytest.mark.parametrize(
-    "child,before_fork",
-    [(CHILD, ""), (CHILD_IN_LAUNCH, ""), (CHILD_IN_LAUNCH, "1")],
-    ids=["after-spawn", "in-launch", "before-fork"],
+    "child,mode",
+    [
+        (CHILD, ""),
+        (CHILD_IN_LAUNCH, ""),
+        (CHILD_IN_LAUNCH, "BEFORE_FORK"),
+        (CHILD_IN_LAUNCH, "INTERACTIVE"),
+    ],
+    ids=["after-spawn", "in-launch", "before-fork", "interactive-start"],
 )
 @pytest.mark.parametrize("sig", ["SIGTERM", "SIGINT"])
-def test_signal_during_autostart_leaves_no_children(sig, child, before_fork, tmp_path):
+def test_signal_during_autostart_leaves_no_children(sig, child, mode, tmp_path):
     pidfile = tmp_path / "child.pid"
     script = tmp_path / "aw-fake-watcher"
     script.write_text(f"#!/bin/sh\necho $$ > {pidfile}\nexec sleep 60\n")
     script.chmod(0o755)
 
     env = dict(os.environ, SIGNAL=sig, FAKE_MODULE=str(script), PIDFILE=str(pidfile))
-    if before_fork:
-        env["BEFORE_FORK"] = before_fork
-    else:
-        env.pop("BEFORE_FORK", None)
+    for name in ("BEFORE_FORK", "INTERACTIVE"):
+        env.pop(name, None)
+    if mode:
+        env[mode] = "1"
     try:
         # Output goes to files, not pipes: a surviving module would inherit the
         # pipe and keep ``run`` waiting on it, hiding the failure as a hang.
@@ -141,6 +154,10 @@ def test_signal_during_autostart_leaves_no_children(sig, child, before_fork, tmp
             proc = subprocess.run(
                 [sys.executable, "-c", child],
                 env=env,
+                # The -i prompt starts the module; without the fix it then reads
+                # EOF (or blocks) instead of exiting on the recorded signal.
+                input="start aw-fake-watcher\n" if mode == "INTERACTIVE" else None,
+                text=True,
                 stdout=out,
                 stderr=subprocess.STDOUT,
                 timeout=30,
