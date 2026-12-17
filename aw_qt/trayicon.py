@@ -449,12 +449,12 @@ class TrayIcon(QSystemTrayIcon):
                 # Qt toggles before emitting triggered: undo the unsaved change
                 # even if the refresh below cannot reach the server either.
                 self._notify_action.setChecked(not checked)
-                logger.error("Failed to save the aw-notify setting, aw-server is not answering")
+                logger.error("Failed to save the aw-notify setting")
                 box = QMessageBox(self._parent)
                 box.setIcon(QMessageBox.Icon.Warning)
                 box.setText(
-                    "Could not save the notifications setting: aw-server is not "
-                    "answering yet. It may still be starting, try again in a moment."
+                    "Could not save the notifications setting. aw-server did not "
+                    "accept the change, check that it is running and try again."
                 )
                 box.show()
         self.manager._spawn_claimed(claimed)

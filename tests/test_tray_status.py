@@ -184,6 +184,39 @@ def test_notify_toggle_retains_only_saved_state_when_refresh_fails(
     assert app is not None
 
 
+def test_notify_save_failure_does_not_blame_a_starting_server(monkeypatch):
+    """The toggle is only clickable once aw-server answered (any HTTP status),
+    so a failed save must not tell the user to wait for it to start."""
+    from PyQt6.QtGui import QAction
+    from PyQt6.QtWidgets import QApplication
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    action = QAction("Enable notifications")
+    action.setCheckable(True)
+    tray = SimpleNamespace(
+        _notify_action=action,
+        port=5600,
+        manager=MagicMock(),
+        _parent=None,
+        _notify_generation=0,
+        _refresh_notify_action=MagicMock(),
+    )
+    action.triggered.connect(lambda: TrayIcon._on_notify_toggled(tray))
+    with (
+        patch("aw_qt.trayicon.write_notify_enabled", return_value=False),
+        patch("aw_qt.trayicon.QMessageBox") as box_cls,
+        patch("aw_qt.trayicon.logger") as log,
+    ):
+        action.trigger()
+    shown = box_cls.return_value.setText.call_args.args[0]
+    logged = log.error.call_args.args[0]
+    for text in (shown, logged):
+        assert "not answering" not in text
+        assert "still be starting" not in text
+    assert app is not None
+
+
 @pytest.mark.parametrize("manual", [False, True])
 def test_restart_callback_does_not_start_after_shutdown(manual):
     module, _ = make_module("aw-watcher-afk", 1)
