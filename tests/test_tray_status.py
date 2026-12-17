@@ -26,6 +26,7 @@ def make_tray(module, manager, timestamps=None):
         _build_modulemenu=MagicMock(),
         _on_notify_toggled=MagicMock(),
         _refresh_notify_action=MagicMock(),
+        _set_notify_available=MagicMock(),
         _refresh_support_action=MagicMock(),
         setContextMenu=MagicMock(),
         showMessage=MagicMock(),
@@ -43,7 +44,7 @@ def enter_tray_patches(stack, module):
     stack.enter_context(patch("aw_qt.trayicon.QMenu"))
     stack.enter_context(patch("aw_qt.trayicon.QIcon"))
     stack.enter_context(patch("aw_qt.trayicon.autostart.is_supported", return_value=False))
-    stack.enter_context(patch("aw_qt.trayicon.read_notify_enabled", return_value=False))
+    stack.enter_context(patch("aw_qt.trayicon.read_notify_enabled_or_none", return_value=False))
 
     def start(testing, launch_guard):
         with launch_guard() as allowed:

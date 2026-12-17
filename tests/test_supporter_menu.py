@@ -251,3 +251,71 @@ def test_notify_malformed_response_keeps_last_value(app, server, notify_tray, ra
     notify_tray._refresh_notify_action()
     spin_until(app, lambda: notify_tray._notify_reply is None)
     assert notify_tray._notify_action.isChecked()
+
+
+def test_notify_item_waits_for_a_server_that_starts_late(app):
+    """aw-qt#174: a slow-starting server must not make the toggle fail."""
+    import socket
+
+    from aw_qt.trayicon import NOTIFY_ACTION_TEXT, NOTIFY_WAITING_TEXT
+
+    # Reserve a port, then free it: nothing answers there yet.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    with patch.object(TrayIcon, "_build_rootmenu"):
+        tray = TrayIcon(MagicMock(), QIcon(), port=port)
+    tray._notify_retry.setInterval(50)
+    tray._notify_action = QAction(NOTIFY_ACTION_TEXT, tray)
+    tray._notify_action.setCheckable(True)
+    tray._notify_action.triggered.connect(tray._on_notify_toggled)
+    httpd = None
+    try:
+        tray._refresh_notify_action()
+        spin_until(app, lambda: not tray._notify_action.isEnabled())
+        assert tray._notify_action.text() == NOTIFY_WAITING_TEXT
+        # Clicking now does nothing rather than failing to save.
+        with patch("aw_qt.trayicon.write_notify_enabled") as write:
+            tray._notify_action.trigger()
+        write.assert_not_called()
+        assert not tray._notify_action.isChecked()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"enabled": True}).encode())
+
+            def log_message(self, *args):
+                pass
+
+        # The server starts answering later; the retry picks it up unprompted.
+        httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        spin_until(app, lambda: tray._notify_action.isEnabled())
+        assert tray._notify_action.text() == NOTIFY_ACTION_TEXT
+        assert tray._notify_action.isChecked()
+        assert not tray._notify_retry.isActive()
+    finally:
+        if httpd is not None:
+            httpd.shutdown()
+            httpd.server_close()
+        tray._notify_retry.stop()
+        tray.deleteLater()
+        app.processEvents()
+
+
+def test_build_rootmenu_disables_notify_item_until_server_answers(tray):
+    from aw_qt.trayicon import NOTIFY_WAITING_TEXT
+
+    notify = MagicMock()
+    notify.name = "aw-notify"
+    tray.manager.modules = [notify]
+    with patch.object(tray, "_build_modulemenu"), patch(
+        "aw_qt.trayicon.autostart.is_supported", return_value=False
+    ), patch("aw_qt.trayicon.read_notify_enabled_or_none", return_value=None):
+        tray._build_rootmenu()
+    assert not tray._notify_action.isEnabled()
+    assert tray._notify_action.text() == NOTIFY_WAITING_TEXT
+    assert tray._notify_retry.isActive()
+    tray._notify_retry.stop()
