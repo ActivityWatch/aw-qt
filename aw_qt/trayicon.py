@@ -806,7 +806,11 @@ def run(
             )
             if _quit_requested:
                 return 0
-            sys.exit(1)
+            # Stop the modules autostarted before run(): exiting here without
+            # stopping them leaves the server and watchers running with no
+            # aw-qt to restart a crashed one or stop them on the next quit.
+            manager.stop_all()
+            return 1
 
     if sys.platform == "darwin":
         icon = QIcon("icons:black-monochrome-logo.png")

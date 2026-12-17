@@ -51,6 +51,13 @@ CHILD = textwrap.dedent(
         # Signal only once the modal dialog's own event loop is running.
         if phase == "dialog":
             threading.Timer(0.5, send, ("dialog",)).start()
+        elif phase == "dismiss":
+            # The user closes the dialog: no signal, no quit request.
+            def close_dialog():
+                state["sent_in"] = "dismiss"
+                trayicon.QApplication.activeModalWidget().done(0)
+
+            trayicon.QtCore.QTimer.singleShot(200, close_dialog)
         elif phase == "pre-dialog":
             # After run()'s last check, before the dialog's loop exists.
             send("pre-dialog")
@@ -102,6 +109,18 @@ def test_sigterm_during_tray_wait_exits_without_the_dialog():
         pytest.fail(f"aw-qt ignored SIGTERM in the tray wait: {e.stdout!r}")
     else:
         assert "code=0 stopped=1 sent_in=wait" in out.stdout, out
+
+
+def test_closing_the_no_tray_dialog_stops_the_modules():
+    # The modules were autostarted before run(). Raising SystemExit here
+    # skipped main()'s stop_all(), so the server and watchers kept running
+    # with no aw-qt left to restart a crashed one.
+    try:
+        out = run_child("SIGTERM", "dismiss")
+    except subprocess.TimeoutExpired as e:
+        pytest.fail(f"aw-qt hung after the no-tray dialog closed: {e.stdout!r}")
+    else:
+        assert "code=1 stopped=1 sent_in=dismiss" in out.stdout, out
 
 
 def test_signal_just_before_the_no_tray_dialog_exits():
