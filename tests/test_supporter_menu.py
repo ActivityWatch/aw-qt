@@ -195,6 +195,9 @@ def test_notify_item_follows_server_and_keeps_last_on_error(
     spin_until(app, lambda: notify_tray._notify_reply is None)
     assert notify_tray._notify_action.isChecked() is after
     assert server[1]["path"] == "/api/0/settings/aw-notify"
+    # The server answered, even with an error: not "waiting" (aw-qt#174).
+    assert notify_tray._notify_action.isEnabled()
+    assert not notify_tray._notify_retry.isActive()
 
 
 def test_notify_read_does_not_block_and_timeout_keeps_last(app, server, notify_tray):
@@ -208,6 +211,10 @@ def test_notify_read_does_not_block_and_timeout_keeps_last(app, server, notify_t
     spin_until(app, lambda: notify_tray._notify_reply is None)
     assert not server[3].is_set()
     assert notify_tray._notify_action.isChecked()
+    # No reply at all, as during a slow startup: wait and retry (aw-qt#174).
+    assert not notify_tray._notify_action.isEnabled()
+    assert notify_tray._notify_retry.isActive()
+    notify_tray._notify_retry.stop()
 
 
 @pytest.mark.parametrize("write_succeeded", [True, False])
@@ -251,6 +258,7 @@ def test_notify_malformed_response_keeps_last_value(app, server, notify_tray, ra
     notify_tray._refresh_notify_action()
     spin_until(app, lambda: notify_tray._notify_reply is None)
     assert notify_tray._notify_action.isChecked()
+    assert notify_tray._notify_action.isEnabled()
 
 
 def test_notify_item_waits_for_a_server_that_starts_late(app):

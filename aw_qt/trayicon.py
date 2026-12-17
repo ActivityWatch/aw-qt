@@ -326,8 +326,8 @@ class TrayIcon(QSystemTrayIcon):
         Reads asynchronously like the support item, so a slow server never
         stalls the menu. An unreachable server or unreadable reply says nothing
         about the setting: the last value stays rather than showing "off".
-        Until a read succeeds the item is disabled, since a save would fail
-        too, and the read is retried until the server answers.
+        Until the server answers at all the item is disabled, since a save
+        would fail too, and the read is retried every second.
         """
         if self._notify_action is None or self._notify_reply is not None:
             return
@@ -358,8 +358,13 @@ class TrayIcon(QSystemTrayIcon):
                     pass
             elif error == QNetworkReply.NetworkError.ContentNotFoundError:
                 enabled = False  # Key not created yet: notifications are off.
-            if self._notify_action is not None:
-                self._set_notify_available(enabled is not None)
+            # Any HTTP status means the server is up: only a transport failure
+            # (refused, timed out) waits. An error reply keeps the item usable
+            # and the last value, as before.
+            status = reply.attribute(
+                QNetworkRequest.Attribute.HttpStatusCodeAttribute
+            )
+            self._set_notify_available(enabled is not None or status is not None)
             # A toggle while the read was in flight wins over the older answer.
             if (
                 enabled is not None
