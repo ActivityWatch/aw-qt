@@ -810,7 +810,8 @@ def run(
             # stopping them leaves the server and watchers running with no
             # aw-qt to restart a crashed one or stop them on the next quit.
             manager.stop_all()
-            return 1
+            # A signal handled during that stop is a requested quit, not a failure.
+            return 0 if _quit_requested else 1
 
     if sys.platform == "darwin":
         icon = QIcon("icons:black-monochrome-logo.png")
