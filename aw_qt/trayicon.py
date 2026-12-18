@@ -234,6 +234,7 @@ class TrayIcon(QSystemTrayIcon):
         # autostart_modules (off when --autostart-modules overrides the config).
         self.persist_toggles = persist_toggles
         self._restart_timestamps: Dict[str, List[float]] = {}
+        self._announced_refusal_port: Optional[int] = None
         self._autostart_action: Optional[QAction] = None
         self._autostart_probe_seq = 0
         self._autostart_probe_running = False
@@ -261,6 +262,7 @@ class TrayIcon(QSystemTrayIcon):
         return sum(1 for t in timestamps if t > cutoff)
 
     def _show_refusal(self) -> None:
+        self._announced_refusal_port = self.manager.foreign_server_port
         self.showMessage(
             "ActivityWatch",
             f"Server on port {self.manager.foreign_server_port} was refused or "
@@ -611,6 +613,15 @@ class TrayIcon(QSystemTrayIcon):
 
         def check_module_status() -> None:
             unexpected_exits = self.manager.get_unexpected_stops()
+            # A refusal found while polling an adopted server marks the server
+            # not started, so it never appears in unexpected_exits (and the menu
+            # poll may detect it first). Announce it once from here.
+            refused_port = self.manager.foreign_server_port
+            if (
+                refused_port is not None
+                and getattr(self, "_announced_refusal_port", None) != refused_port
+            ):
+                self._show_refusal()
             for module in unexpected_exits:
                 if module.exited_cleanly():
                     # A clean exit (code 0) is intentional, not a crash — e.g.

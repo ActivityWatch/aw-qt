@@ -242,3 +242,24 @@ def test_notify_toggle_is_refused_while_server_refused(monkeypatch):
     tray._show_refusal.assert_called_once_with()
     tray.manager._spawn_claimed.assert_not_called()
     assert app is not None
+
+
+def test_refusal_found_while_polling_is_announced_once():
+    # The refusal sets the adopted server's started=False (or the menu poll
+    # detects it first), so get_unexpected_stops never lists it.
+    server = Module("aw-server-rust", Path("/bundled/aw-server-rust"), "bundled")
+    server.foreign_server_port = 5600
+    manager = make_manager(server)
+    tray = make_tray(server, manager)
+    tray._announced_refusal_port = None
+    tray._show_refusal = partial(TrayIcon._show_refusal, tray)
+
+    with ExitStack() as stack:
+        single_shot = enter_tray_patches(stack, server)
+        TrayIcon._build_rootmenu(tray)
+        check_status = scheduled_status_callback(single_shot)
+        check_status()
+        check_status()
+
+    assert tray.showMessage.call_count == 1
+    assert "5600" in tray.showMessage.call_args.args[1]

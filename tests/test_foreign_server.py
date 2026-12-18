@@ -773,3 +773,57 @@ def test_identity_read_is_bounded(oversize, slow_headers):
         assert time.monotonic() - started < 2
     finally:
         server.shutdown()
+
+
+def test_identity_probe_deadline_starts_after_a_slow_connect(
+    info_server, _isolated_platform_dirs
+):
+    # Windows resolves ``localhost`` to ::1 first; a closed loopback port can
+    # eat the whole timeout before the IPv4 connect succeeds. The user's own
+    # server must still be identified.
+    import http.client
+
+    _InfoHandler.device_id = "mine"
+    mod = Module("aw-server-rust", Path("/nonexistent/aw-server-rust"), "system")
+    real_connect = http.client.HTTPConnection.connect
+
+    def stalled_first_address(conn):
+        time.sleep(0.3)
+        real_connect(conn)
+
+    with patch.object(http.client.HTTPConnection, "connect", stalled_first_address):
+        assert (
+            mod._external_server_device_id(info_server.server_port, timeout=0.2)
+            == "mine"
+        )
+
+
+class TestLateBoundListener:
+    @pytest.mark.parametrize("identity,refused", [("mine", False), ("theirs", True)])
+    def test_listener_bound_after_the_probe_window_is_identified(
+        self, identity, refused, own_datastore
+    ):
+        # The child binds just after the last in-window probe: the final TCP
+        # check sees it, and it must be identified rather than refused unseen.
+        server = Module("aw-server-rust", Path("/server"), "system")
+        calls = []
+
+        def probe(port, timeout, host=None):
+            calls.append(timeout)
+            if len(calls) == 1:
+                raise ConnectionRefusedError
+            return identity
+
+        with (
+            patch("subprocess.Popen") as popen,
+            patch.object(server, "_external_server_device_id", side_effect=probe),
+            patch("aw_qt.manager._port_accepts_connections", return_value=True),
+        ):
+            server._process = popen.return_value
+            popen.return_value.poll.return_value = None
+            server.started = True
+            server._verify_spawned_listener(5600, False, wait=0.01)
+
+        assert len(calls) >= 2
+        assert (server.foreign_server_port == 5600) is refused
+        assert server.started is not refused

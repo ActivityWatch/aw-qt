@@ -573,17 +573,19 @@ class Module:
 
         Raises if the info response cannot be fetched or parsed.
         """
-        deadline = monotonic() + timeout
         # HTTPConnection takes socket-form IPv6 (without URL brackets). Reuse
         # the dashboard reader so status, headers and body share one deadline;
         # urllib's timeout alone can be kept alive by trickling header bytes.
         conn = http.client.HTTPConnection(host or "localhost", port, timeout=timeout)
         try:
+            # connect() applies ``timeout`` to each resolved address, so it is
+            # bounded by addresses x timeout on its own. On Windows ``localhost``
+            # resolves to ::1 first and a closed loopback port can burn the whole
+            # budget before the IPv4 connect succeeds; the response deadline must
+            # start once connected, or the user's own server is refused.
             conn.connect()
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                raise TimeoutError("server info probe timed out")
-            conn.sock.settimeout(remaining)
+            deadline = monotonic() + timeout
+            conn.sock.settimeout(timeout)
             conn.request("GET", "/api/0/info")
             with http.client.HTTPResponse(
                 _DashboardInfoSocket(conn.sock, deadline)  # type: ignore[arg-type]
@@ -692,15 +694,30 @@ class Module:
                     if allowed and self._process is process:
                         self._refuse_port(port, reason)
             return
-        # Nothing identified itself. A free port is a slow or broken child; a
-        # held one may belong to someone else.
-        if self._process is process and (
-            _port_accepts_connections(port, host=host)
-            or (host is not None and _port_accepts_connections(port))
-        ):
+        # Nothing identified itself within the window. A free port is a slow or
+        # broken child; a held one may belong to someone else, or to a child that
+        # bound just after the last probe. Identify every listener that accepts
+        # before refusing, so only a mismatch or a silent listener is refused.
+        if self._process is not process:
+            return
+        reason: Optional[str] = None
+        for probe_host in (host, None) if host is not None else (None,):
+            if not _port_accepts_connections(port, host=probe_host):
+                continue
+            try:
+                listener_id = self._external_server_device_id(
+                    port, timeout=0.5, host=probe_host
+                )
+            except (urllib.error.URLError, OSError, ValueError):
+                reason = "its listener could not be identified"
+                break
+            reason = _identity_mismatch(listener_id, _own_device_ids(testing))
+            if reason:
+                break
+        if reason:
             with launch_guard() if launch_guard else nullcontext(True) as allowed:
                 if allowed and self._process is process:
-                    self._refuse_port(port, "its listener could not be identified")
+                    self._refuse_port(port, reason)
 
     def _refuse_unverified_listener(
         self, port: Optional[int], testing: bool, host: Optional[str] = None
