@@ -43,6 +43,8 @@ def test_no_notice_when_rust_db_missing_or_empty(tmp_path, monkeypatch):
 
 
 def test_notice_uses_profile_suffix(tmp_path, monkeypatch):
+    """Each profile reads its own database, even when another profile's DB has events."""
+    _create_rust_db(tmp_path / "sqlite.db", with_event=False)
     _create_rust_db(tmp_path / "sqlite-research.db", with_event=True)
     monkeypatch.setattr(main, "_rust_server_data_dir", lambda: tmp_path)
 

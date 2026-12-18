@@ -833,11 +833,16 @@ def run(
     # See: https://github.com/ActivityWatch/aw-qt/issues/112
     trayIcon.setToolTip(trayIcon.toolTip())
     if startup_notice:
-        trayIcon.showMessage(
-            "ActivityWatch",
-            startup_notice,
-            QSystemTrayIcon.MessageIcon.Information,
-            10000,
+        # Defer until app.exec() is running so the platform tray backend is ready
+        # to display it.
+        QtCore.QTimer.singleShot(
+            0,
+            lambda: trayIcon.showMessage(
+                "ActivityWatch",
+                startup_notice,
+                QSystemTrayIcon.MessageIcon.Information,
+                10000,
+            ),
         )
 
     QApplication.setQuitOnLastWindowClosed(False)
