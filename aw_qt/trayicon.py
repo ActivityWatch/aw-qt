@@ -427,10 +427,7 @@ class TrayIcon(QSystemTrayIcon):
             # A server start on another thread may have recorded a refusal
             # while this callback waited for the lock; re-check before writing.
             refused = self.manager.foreign_server_port is not None
-            if refused:
-                saved = False
-            else:
-                saved = write_notify_enabled(self.port, checked)
+            saved = not refused and write_notify_enabled(self.port, checked)
             if refused:
                 self._notify_action.setChecked(not checked)
                 self._show_refusal()
