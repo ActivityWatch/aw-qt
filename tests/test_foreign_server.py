@@ -288,6 +288,40 @@ class TestLocalDeviceIds:
         assert not (_isolated_platform_dirs / "data").exists()
 
 
+class _HangUpHandler(BaseHTTPRequestHandler):
+    # A server stopping mid-request: accepts, then closes with no status line.
+    def handle(self):
+        self.rfile.readline()
+
+
+def test_adopted_server_hanging_up_mid_request_is_not_a_refusal(
+    info_server, own_datastore
+):
+    _InfoHandler.device_id = "mine"
+    mgr, mod, watcher, _notify = _manager()
+    with patch.object(mod, "_get_server_port", return_value=info_server.server_port):
+        mgr.start(mod.name)
+        assert mod._external_server
+        watcher.started = True
+
+        info_server.RequestHandlerClass = _HangUpHandler
+        mod._external_server_probe_cache_at = 0.0
+        assert mod.is_alive() is False
+        assert mod.foreign_server_port is None
+        mgr.get_unexpected_stops()
+        assert mgr.foreign_server_port is None
+        assert watcher.started
+
+
+def test_dependent_stopped_by_refusal_is_not_an_unexpected_stop():
+    mgr, server, watcher, _notify = _manager()
+    watcher.started = True  # exited already: no live process
+    server.foreign_server_port = 5600
+
+    assert mgr.get_unexpected_stops() == []
+    assert not watcher.started
+
+
 def _manager():
     mgr = Manager(testing=False)
     server = Module("aw-server-rust", Path("/nonexistent/aw-server-rust"), "system")

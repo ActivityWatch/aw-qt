@@ -600,6 +600,9 @@ class Module:
                 if len(payload) > DASHBOARD_INFO_MAX_BYTES or response.length not in (None, 0):
                     raise ValueError("server info response is too large")
                 info = json.loads(payload.decode("utf-8"))
+        except http.client.RemoteDisconnected:
+            # An OSError: the peer went away, which says nothing about identity.
+            raise
         except (http.client.HTTPException, RecursionError) as exc:
             raise ValueError(f"Invalid server info response: {exc}") from exc
         finally:
@@ -1152,7 +1155,8 @@ class Manager:
             stopped = [m for m in self.modules if m.started and not m.is_alive()]
             # An adopted listener may have changed identity since startup.
             self._stop_refused_dependents()
-            return stopped
+            # Those just stopped by a refusal were not unexpected.
+            return [m for m in stopped if m.started]
         finally:
             self._notify_lock.release()
 
