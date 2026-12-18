@@ -1115,11 +1115,19 @@ class Manager:
                 self.modules.append(m)
 
     def get_unexpected_stops(self) -> List[Module]:
-        with self._notify_lock:
+        # Runs on the Qt thread from the periodic status timer. Autostart holds
+        # _notify_lock across its settings read (up to ~9 s when the endpoint
+        # errors), so never wait for it: skip this tick, the next one (5 s
+        # later) sees the same state.
+        if not self._notify_lock.acquire(blocking=False):
+            return []
+        try:
             stopped = [m for m in self.modules if m.started and not m.is_alive()]
             # An adopted listener may have changed identity since startup.
             self._stop_refused_dependents()
             return stopped
+        finally:
+            self._notify_lock.release()
 
     def resolve(self, module_name: str) -> Optional[Module]:
         """The module that ``start``/``autostart`` runs for ``module_name``.
