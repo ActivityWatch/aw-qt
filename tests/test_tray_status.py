@@ -263,3 +263,38 @@ def test_refusal_found_while_polling_is_announced_once():
 
     assert tray.showMessage.call_count == 1
     assert "5600" in tray.showMessage.call_args.args[1]
+
+
+def test_notify_toggle_rechecks_refusal_after_taking_the_lock(monkeypatch):
+    # A background server start can record the refusal while the Qt callback
+    # waits for _notify_lock; the setting must not be written to that server.
+    import threading
+    from unittest.mock import PropertyMock
+
+    from PyQt6.QtGui import QAction
+    from PyQt6.QtWidgets import QApplication
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    action = QAction("Enable notifications")
+    action.setCheckable(True)
+    manager = MagicMock(_notify_lock=threading.RLock())
+    # None at the first (unlocked) check, refused once the lock is held.
+    type(manager).foreign_server_port = PropertyMock(side_effect=[None, 5600])
+    tray = SimpleNamespace(
+        _notify_action=action,
+        port=5600,
+        manager=manager,
+        _notify_generation=0,
+        _parent=None,
+        _show_refusal=MagicMock(),
+        _refresh_notify_action=MagicMock(),
+    )
+    action.triggered.connect(lambda: TrayIcon._on_notify_toggled(tray))
+    with patch("aw_qt.trayicon.write_notify_enabled") as write:
+        action.trigger()
+    write.assert_not_called()
+    assert not action.isChecked()
+    tray._show_refusal.assert_called_once_with()
+    manager._start_notify_locked.assert_not_called()
+    assert app is not None

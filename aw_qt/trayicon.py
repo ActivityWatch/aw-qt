@@ -424,7 +424,17 @@ class TrayIcon(QSystemTrayIcon):
         # decision. Spawn runs after release: it takes _spawn_env_lock.
         claimed = None
         with self.manager._notify_lock:
-            if write_notify_enabled(self.port, checked):
+            # A server start on another thread may have recorded a refusal
+            # while this callback waited for the lock; re-check before writing.
+            refused = self.manager.foreign_server_port is not None
+            if refused:
+                saved = False
+            else:
+                saved = write_notify_enabled(self.port, checked)
+            if refused:
+                self._notify_action.setChecked(not checked)
+                self._show_refusal()
+            elif saved:
                 if checked:
                     claimed = self.manager._start_notify_locked()
                 else:
