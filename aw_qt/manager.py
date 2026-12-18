@@ -677,7 +677,9 @@ class Module:
                 continue
             # Re-read: a first run of the other server implementation writes
             # its device_id after the snapshot above, then reports it.
-            reason = _identity_mismatch(listener_id, _own_device_ids(testing))
+            reason: Optional[str] = _identity_mismatch(
+                listener_id, _own_device_ids(testing)
+            )
             if reason is None and host is not None:
                 try:
                     dependent_id = self._external_server_device_id(
@@ -700,24 +702,24 @@ class Module:
         # before refusing, so only a mismatch or a silent listener is refused.
         if self._process is not process:
             return
-        reason: Optional[str] = None
+        late_reason: Optional[str] = None
         for probe_host in (host, None) if host is not None else (None,):
             if not _port_accepts_connections(port, host=probe_host):
                 continue
             try:
-                listener_id = self._external_server_device_id(
+                late_id = self._external_server_device_id(
                     port, timeout=0.5, host=probe_host
                 )
             except (urllib.error.URLError, OSError, ValueError):
-                reason = "its listener could not be identified"
+                late_reason = "its listener could not be identified"
                 break
-            reason = _identity_mismatch(listener_id, _own_device_ids(testing))
-            if reason:
+            late_reason = _identity_mismatch(late_id, _own_device_ids(testing))
+            if late_reason:
                 break
-        if reason:
+        if late_reason:
             with launch_guard() if launch_guard else nullcontext(True) as allowed:
                 if allowed and self._process is process:
-                    self._refuse_port(port, reason)
+                    self._refuse_port(port, late_reason)
 
     def _refuse_unverified_listener(
         self, port: Optional[int], testing: bool, host: Optional[str] = None
