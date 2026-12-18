@@ -34,12 +34,17 @@ from .manager import (
     SUPPORTER_SETTINGS_KEY,
     Manager,
     Module,
-    read_notify_enabled,
+    read_notify_enabled_or_none,
     write_notify_enabled,
 )
 from .profile import DEFAULT_PROFILE, TESTING_PROFILE
 
 logger = logging.getLogger(__name__)
+
+NOTIFY_ACTION_TEXT = "Enable notifications"
+NOTIFY_WAITING_TEXT = "Enable notifications (waiting for aw-server…)"
+# How often to re-read the setting while the server is not answering yet.
+NOTIFY_RETRY_MS = 1000
 
 
 def get_env() -> Dict[str, str]:
@@ -244,6 +249,16 @@ class TrayIcon(QSystemTrayIcon):
         self._support_reply: Optional[QNetworkReply] = None
         self._notify_reply: Optional[QNetworkReply] = None
         self._notify_generation = 0
+        # Set once any read gets an HTTP reply or the startup read parses a value;
+        # until then a timeout is indistinguishable from a slow refusal.
+        self._notify_server_answered = False
+        # Re-reads the setting until the server answers (it can take tens of
+        # seconds to start on a large database), so the item becomes usable
+        # without reopening the menu.
+        self._notify_retry = QtCore.QTimer(self)
+        self._notify_retry.setSingleShot(True)
+        self._notify_retry.setInterval(NOTIFY_RETRY_MS)
+        self._notify_retry.timeout.connect(self._refresh_notify_action)
 
         if port is None:
             port = 5666 if testing else 5600
@@ -314,6 +329,9 @@ class TrayIcon(QSystemTrayIcon):
         Reads asynchronously like the support item, so a slow server never
         stalls the menu. An unreachable server or unreadable reply says nothing
         about the setting: the last value stays rather than showing "off".
+        While the server refuses connections (still starting) the item is
+        disabled, since a save would fail too, and the read is retried every
+        second.
         """
         if self._notify_action is None or self._notify_reply is not None:
             return
@@ -344,6 +362,22 @@ class TrayIcon(QSystemTrayIcon):
                     pass
             elif error == QNetworkReply.NetworkError.ContentNotFoundError:
                 enabled = False  # Key not created yet: notifications are off.
+            # A refused connection means aw-server is still starting (it loads its
+            # database before binding the port). So does a timeout before the
+            # server has ever answered: Windows reports a refused loopback
+            # connect only after ~2 s, past our 500 ms cutoff. Once it has
+            # answered, a timeout or error reply comes from a running (if slow)
+            # server, so the item stays usable with the last value.
+            if (
+                error == QNetworkReply.NetworkError.NoError
+                or reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+                is not None
+            ):
+                self._notify_server_answered = True
+            self._set_notify_available(
+                self._notify_server_answered
+                and error != QNetworkReply.NetworkError.ConnectionRefusedError
+            )
             # A toggle while the read was in flight wins over the older answer.
             if (
                 enabled is not None
@@ -359,6 +393,19 @@ class TrayIcon(QSystemTrayIcon):
                 self._refresh_notify_action()
 
         reply.finished.connect(finished)
+
+    def _set_notify_available(self, available: bool) -> None:
+        """Offer the toggle only while the server answers; otherwise retry soon."""
+        if self._notify_action is None:
+            return
+        self._notify_action.setEnabled(available)
+        self._notify_action.setText(
+            NOTIFY_ACTION_TEXT if available else NOTIFY_WAITING_TEXT
+        )
+        if available:
+            self._notify_retry.stop()
+        elif not self._notify_retry.isActive():
+            self._notify_retry.start()
 
     def _refresh_support_action(self) -> None:
         """Refresh asynchronously, leaving the last visibility in place meanwhile."""
@@ -415,10 +462,13 @@ class TrayIcon(QSystemTrayIcon):
                 # Qt toggles before emitting triggered: undo the unsaved change
                 # even if the refresh below cannot reach the server either.
                 self._notify_action.setChecked(not checked)
-                logger.error("Failed to save the aw-notify setting, is the server running?")
+                logger.error("Failed to save the aw-notify setting")
                 box = QMessageBox(self._parent)
                 box.setIcon(QMessageBox.Icon.Warning)
-                box.setText("Could not save the notifications setting. Is aw-server running?")
+                box.setText(
+                    "Could not save the notifications setting. aw-server did not "
+                    "accept the change, check that it is running and try again."
+                )
                 box.show()
         self.manager._spawn_claimed(claimed)
         # Always reflect the real state, the toggle may have failed
@@ -523,10 +573,14 @@ class TrayIcon(QSystemTrayIcon):
 
         if NOTIFY_MODULE in [m.name for m in self.manager.modules]:
             self._notify_action = menu.addAction(
-                "Enable notifications", self._on_notify_toggled
+                NOTIFY_ACTION_TEXT, self._on_notify_toggled
             )
             self._notify_action.setCheckable(True)
-            self._notify_action.setChecked(read_notify_enabled(self.port, timeout=0.5))
+            enabled = read_notify_enabled_or_none(self.port, timeout=0.5)
+            self._notify_action.setChecked(enabled is True)
+            if enabled is not None:
+                self._notify_server_answered = True
+            self._set_notify_available(enabled is not None)
             # The flag can also be changed from the web UI, re-read it on open
             menu.aboutToShow.connect(self._refresh_notify_action)
 
