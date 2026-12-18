@@ -725,7 +725,11 @@ class Module:
                     self._refuse_port(port, late_reason)
 
     def _refuse_unverified_listener(
-        self, port: Optional[int], testing: bool, host: Optional[str] = None
+        self,
+        port: Optional[int],
+        testing: bool,
+        host: Optional[str] = None,
+        launch_guard: Optional[Callable[[], ContextManager[bool]]] = None,
     ) -> None:
         """Refuse a port someone else holds when our server failed to launch."""
         if port is None:
@@ -733,6 +737,10 @@ class Module:
         local_ids = _own_device_ids(testing)
         if not local_ids:
             return
+        # The probe waits on the network and Stop/Start can run meanwhile. Apply
+        # the result only if this request is still current and no replacement
+        # child was published.
+        process = self._process
         for probe_host in (host, None) if host is not None else (None,):
             if not _port_accepts_connections(port, host=probe_host):
                 continue
@@ -745,7 +753,9 @@ class Module:
             else:
                 reason = _identity_mismatch(listener_id, local_ids)
             if reason:
-                self._refuse_port(port, reason)
+                with launch_guard() if launch_guard else nullcontext(True) as allowed:
+                    if allowed and self._process is process:
+                        self._refuse_port(port, reason)
                 return
 
     def _probe_external_server_cached(self, testing: bool, max_age: float = 1.0) -> bool:
@@ -762,13 +772,11 @@ class Module:
             reason: Optional[str] = None
             try:
                 listener_id = self._external_server_device_id(port, timeout=0.2)
-            except ValueError as exc:
-                # It answered, but not as an ActivityWatch server.
-                reason = f"its identity cannot be read ({exc})"
-            except OSError:
-                # Unreachable or slow (a restart, a busy server) says nothing
-                # about identity. Report not-alive; re-adoption in start()
-                # runs the full identity check.
+            except (ValueError, OSError):
+                # Unreachable, slow, a 5xx or a cut-off body (a restart, a busy
+                # server) says nothing about identity. Only a complete 200
+                # response naming another datastore refuses here. Report
+                # not-alive; re-adoption in start() runs the full identity check.
                 pass
             else:
                 reason = _identity_mismatch(listener_id, self._external_server_device_ids)
@@ -964,7 +972,9 @@ class Module:
         except Exception:
             # The probe can miss a slow listener, and autostart carries on past
             # a launch failure.
-            self._refuse_unverified_listener(listen_port, testing, host=probe_host)
+            self._refuse_unverified_listener(
+                listen_port, testing, host=probe_host, launch_guard=launch_guard
+            )
             raise
         # Popen only confirms that a child was created. Verify outside the launch
         # guard: it waits on the network.

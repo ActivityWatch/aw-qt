@@ -24,8 +24,14 @@ from aw_qt.manager import Manager, Module, NOTIFY_MODULE, _local_server_device_i
 
 class _InfoHandler(BaseHTTPRequestHandler):
     device_id: Optional[str] = None
+    status: int = 200
+    truncate: bool = False
 
     def do_GET(self):
+        if self.status != 200:
+            self.send_response(self.status)  # a restarting or overloaded server
+            self.end_headers()
+            return
         if self.path != "/api/0/info":
             self.send_response(404)
             self.end_headers()
@@ -36,8 +42,10 @@ class _InfoHandler(BaseHTTPRequestHandler):
         body = json.dumps(info).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        # A server killed mid-response sends fewer bytes than it promised.
+        self.wfile.write(body[: len(body) // 2] if self.truncate else body)
 
     def log_message(self, *args):
         pass
@@ -51,6 +59,8 @@ def info_server():
     yield server
     server.shutdown()
     _InfoHandler.device_id = None
+    _InfoHandler.status = 200
+    _InfoHandler.truncate = False
 
 
 @pytest.fixture(autouse=True)
@@ -208,10 +218,75 @@ class TestAdoption:
             assert mod.is_alive() is expected
             assert mod.is_alive() is expected
         probe.assert_called_once()
-        # Only an answer that is not ActivityWatch's refuses the port; a slow
-        # or unreachable server is merely not alive.
-        refused = isinstance(error, ValueError)
-        assert mod.foreign_server_port == (info_server.server_port if refused else None)
+        # Failing to read an answer, for whatever reason, is merely not alive;
+        # re-adoption in start() runs the full identity check.
+        assert mod.foreign_server_port is None
+
+    @pytest.mark.parametrize("fault", ["status", "truncate"])
+    def test_adopted_server_transient_fault_is_not_a_refusal(
+        self, fault, info_server, own_datastore
+    ):
+        # The user's own server answering 503 (starting, overloaded) or hanging
+        # up mid-body (systemctl restart) says nothing about identity.
+        _InfoHandler.device_id = "mine"
+        mod, _ = _start_server_module(info_server.server_port)
+        assert mod._external_server
+        if fault == "status":
+            _InfoHandler.status = 503
+        else:
+            _InfoHandler.truncate = True
+        mod._external_server_probe_cache_at = 0.0
+
+        assert mod.is_alive() is False
+        assert mod.foreign_server_port is None
+
+        # The server recovers; start() re-adopts it through the full check.
+        _InfoHandler.status = 200
+        _InfoHandler.truncate = False
+        mod.started = False
+        mod._external_server = False
+        with (
+            patch.object(mod, "_get_server_port", return_value=info_server.server_port),
+            patch("subprocess.Popen") as popen,
+        ):
+            mod.start(testing=False)
+        popen.assert_not_called()
+        assert mod._external_server
+        assert mod.foreign_server_port is None
+
+    def test_launch_failure_probe_cannot_refuse_a_replacement_child(self, own_datastore):
+        from contextlib import contextmanager
+        from unittest.mock import MagicMock
+
+        mod = Module("aw-server-rust", Path("/server"), "system")
+        replacement = MagicMock()
+        replacement.poll.return_value = None
+        allowed = True
+
+        @contextmanager
+        def guard():
+            yield allowed
+
+        def old_probe(*args, **kwargs):
+            nonlocal allowed
+            allowed = False  # Stop cancelled this request; Start replaced it.
+            mod._process = replacement
+            mod.started = True
+            return "theirs"
+
+        with (
+            patch.object(mod, "_get_server_port", return_value=5600),
+            patch.object(mod, "_probe_external_server", return_value=False),
+            patch.object(mod, "_external_server_device_id", side_effect=old_probe),
+            patch("subprocess.Popen", side_effect=OSError("missing interpreter")),
+            patch("aw_qt.manager._port_accepts_connections", return_value=True),
+            pytest.raises(OSError),
+        ):
+            mod.start(False, launch_guard=guard)
+
+        assert mod.foreign_server_port is None
+        assert mod.started
+        replacement.terminate.assert_not_called()
 
     def test_adopted_server_restart_is_not_a_refusal(self, own_datastore):
         # systemctl restart aw-server: the port refuses connections for a
