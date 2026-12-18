@@ -254,6 +254,32 @@ class TestAdoption:
         assert mod._external_server
         assert mod.foreign_server_port is None
 
+    def test_stale_liveness_result_cannot_refuse_a_replacement_child(
+        self, info_server, own_datastore
+    ):
+        from unittest.mock import MagicMock
+
+        _InfoHandler.device_id = "mine"
+        mod, _ = _start_server_module(info_server.server_port)
+        assert mod._external_server
+        replacement = MagicMock()
+        replacement.poll.return_value = None
+        mod._external_server_probe_cache_at = 0.0
+
+        def old_probe(*args, **kwargs):
+            # Stop + Start ran on another thread while this request was pending.
+            mod._external_server = False
+            mod._process = replacement
+            mod.started = True
+            return "theirs"
+
+        with patch.object(mod, "_external_server_device_id", side_effect=old_probe):
+            mod.is_alive()
+
+        assert mod.foreign_server_port is None
+        assert mod.started
+        replacement.terminate.assert_not_called()
+
     def test_launch_failure_probe_cannot_refuse_a_replacement_child(self, own_datastore):
         from contextlib import contextmanager
         from unittest.mock import MagicMock

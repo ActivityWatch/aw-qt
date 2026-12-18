@@ -770,6 +770,9 @@ class Module:
         if port is not None and self._external_server_device_ids:
             alive = False
             reason: Optional[str] = None
+            # The request outlives a Stop/Start on another thread; a result for
+            # a superseded adoption must not terminate its replacement.
+            process = self._process
             try:
                 listener_id = self._external_server_device_id(port, timeout=0.2)
             except (ValueError, OSError):
@@ -782,7 +785,10 @@ class Module:
                 reason = _identity_mismatch(listener_id, self._external_server_device_ids)
                 alive = reason is None
             if reason:
-                self._refuse_port(port, reason)
+                if self._process is process and self._external_server_port == port:
+                    self._refuse_port(port, reason)
+                else:
+                    alive = False
         else:
             alive = self._probe_external_server(testing)
         self._external_server_probe_cache = alive
