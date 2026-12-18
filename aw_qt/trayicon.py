@@ -249,6 +249,9 @@ class TrayIcon(QSystemTrayIcon):
         self._support_reply: Optional[QNetworkReply] = None
         self._notify_reply: Optional[QNetworkReply] = None
         self._notify_generation = 0
+        # Set once any read gets an HTTP reply or the startup read parses a value;
+        # until then a timeout is indistinguishable from a slow refusal.
+        self._notify_server_answered = False
         # Re-reads the setting until the server answers (it can take tens of
         # seconds to start on a large database), so the item becomes usable
         # without reopening the menu.
@@ -359,12 +362,21 @@ class TrayIcon(QSystemTrayIcon):
                     pass
             elif error == QNetworkReply.NetworkError.ContentNotFoundError:
                 enabled = False  # Key not created yet: notifications are off.
-            # Only a refused connection means aw-server is still starting: it
-            # loads its database before binding the port. A timeout or an error
-            # reply comes from a running (if slow) server, so the item stays
-            # usable with the last value, as before.
+            # A refused connection means aw-server is still starting (it loads its
+            # database before binding the port). So does a timeout before the
+            # server has ever answered: Windows reports a refused loopback
+            # connect only after ~2 s, past our 500 ms cutoff. Once it has
+            # answered, a timeout or error reply comes from a running (if slow)
+            # server, so the item stays usable with the last value.
+            if (
+                error == QNetworkReply.NetworkError.NoError
+                or reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+                is not None
+            ):
+                self._notify_server_answered = True
             self._set_notify_available(
-                error != QNetworkReply.NetworkError.ConnectionRefusedError
+                self._notify_server_answered
+                and error != QNetworkReply.NetworkError.ConnectionRefusedError
             )
             # A toggle while the read was in flight wins over the older answer.
             if (
@@ -566,6 +578,8 @@ class TrayIcon(QSystemTrayIcon):
             self._notify_action.setCheckable(True)
             enabled = read_notify_enabled_or_none(self.port, timeout=0.5)
             self._notify_action.setChecked(enabled is True)
+            if enabled is not None:
+                self._notify_server_answered = True
             self._set_notify_available(enabled is not None)
             # The flag can also be changed from the web UI, re-read it on open
             menu.aboutToShow.connect(self._refresh_notify_action)

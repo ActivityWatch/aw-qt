@@ -201,6 +201,7 @@ def test_notify_item_follows_server_and_keeps_last_on_error(
 
 
 def test_notify_read_does_not_block_and_timeout_keeps_last(app, server, notify_tray):
+    notify_tray._notify_server_answered = True  # it has answered before
     notify_tray._notify_action.setChecked(True)
     started = time.monotonic()
     notify_tray._refresh_notify_action()
@@ -215,6 +216,18 @@ def test_notify_read_does_not_block_and_timeout_keeps_last(app, server, notify_t
     # usable rather than reporting it as still starting (aw-qt#174).
     assert notify_tray._notify_action.isEnabled()
     assert not notify_tray._notify_retry.isActive()
+
+
+def test_notify_timeout_before_any_answer_still_means_starting(
+    app, server, notify_tray
+):
+    """A slow refusal (Windows reports it after ~2 s) times out at 500 ms."""
+    assert not notify_tray._notify_server_answered
+    notify_tray._refresh_notify_action()
+    spin_until(app, lambda: notify_tray._notify_reply is None)
+    assert not server[3].is_set()  # no reply came: a pure timeout
+    assert not notify_tray._notify_action.isEnabled()
+    assert notify_tray._notify_retry.isActive()
 
 
 @pytest.mark.parametrize("write_succeeded", [True, False])
