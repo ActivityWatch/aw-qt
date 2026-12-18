@@ -1303,8 +1303,10 @@ class Manager:
                 return False
             if self._start_blocked(module):
                 if module.started:
-                    module.stop()  # Unticking a crashed module is a choice.
-                    return False
+                    # A crashed module is unticked in the menu, so this click
+                    # asked to start it, not to disable it. Reap the dead
+                    # process, but report a refusal so nothing is persisted.
+                    module.stop()
                 return None
             # Tray starts run synchronously, so a preparing claim belongs to
             # background startup, not a previous click. Replace it with this
