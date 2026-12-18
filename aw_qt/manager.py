@@ -736,13 +736,21 @@ class Module:
 
         port = self._external_server_port
         if port is not None and self._external_server_device_ids:
+            alive = False
+            reason: Optional[str] = None
             try:
                 listener_id = self._external_server_device_id(port, timeout=0.2)
-            except (urllib.error.URLError, OSError, ValueError) as exc:
-                reason: Optional[str] = f"its identity cannot be read ({exc})"
+            except ValueError as exc:
+                # It answered, but not as an ActivityWatch server.
+                reason = f"its identity cannot be read ({exc})"
+            except OSError:
+                # Unreachable or slow (a restart, a busy server) says nothing
+                # about identity. Report not-alive; re-adoption in start()
+                # runs the full identity check.
+                pass
             else:
                 reason = _identity_mismatch(listener_id, self._external_server_device_ids)
-            alive = reason is None
+                alive = reason is None
             if reason:
                 self._refuse_port(port, reason)
         else:

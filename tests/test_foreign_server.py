@@ -194,20 +194,58 @@ class TestAdoption:
         assert not server.started
         assert not watcher.started and not notify.started
 
-    @pytest.mark.parametrize("unreadable", [False, True])
-    def test_adopted_identity_recheck(self, unreadable, info_server, own_datastore):
+    @pytest.mark.parametrize("error", [None, TimeoutError("busy"), ValueError("not AW")])
+    def test_adopted_identity_recheck(self, error, info_server, own_datastore):
         _InfoHandler.device_id = "mine"
         mod, _ = _start_server_module(info_server.server_port)
         mod._external_server_probe_cache_at = 0.0
         read_identity = mod._external_server_device_id
         with patch.object(
             mod, "_external_server_device_id",
-            side_effect=TimeoutError("busy") if unreadable else read_identity,
+            side_effect=error if error else read_identity,
         ) as probe:
-            assert mod.is_alive() is not unreadable
-            assert mod.is_alive() is not unreadable
+            expected = error is None
+            assert mod.is_alive() is expected
+            assert mod.is_alive() is expected
         probe.assert_called_once()
-        assert mod.foreign_server_port == (info_server.server_port if unreadable else None)
+        # Only an answer that is not ActivityWatch's refuses the port; a slow
+        # or unreachable server is merely not alive.
+        refused = isinstance(error, ValueError)
+        assert mod.foreign_server_port == (info_server.server_port if refused else None)
+
+    def test_adopted_server_restart_is_not_a_refusal(self, own_datastore):
+        # systemctl restart aw-server: the port refuses connections for a
+        # while, then our own server answers again.
+        server = HTTPServer(("127.0.0.1", 0), _InfoHandler)
+        port = server.server_port
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        _InfoHandler.device_id = "mine"
+        try:
+            mgr, mod, watcher, _notify = _manager()
+            with patch.object(mod, "_get_server_port", return_value=port):
+                mgr.start(mod.name)
+                assert mod._external_server
+                watcher.started = True
+
+                server.shutdown()
+                server.server_close()
+                mod._external_server_probe_cache_at = 0.0
+                assert mod.is_alive() is False
+                assert mod.foreign_server_port is None
+                mgr.get_unexpected_stops()
+                assert mgr.foreign_server_port is None
+                assert watcher.started
+
+                server = HTTPServer(("127.0.0.1", port), _InfoHandler)
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                with patch("subprocess.Popen") as popen:
+                    mgr.start(mod.name)
+                assert mod.started and mod._external_server
+                assert mod.foreign_server_port is None
+                popen.assert_not_called()
+        finally:
+            server.shutdown()
+            _InfoHandler.device_id = None
 
     def test_adopts_when_user_has_no_local_datastore(self, info_server):
         # First run, or a Docker/systemd server with its own data dir: keep
