@@ -211,10 +211,10 @@ def test_notify_read_does_not_block_and_timeout_keeps_last(app, server, notify_t
     spin_until(app, lambda: notify_tray._notify_reply is None)
     assert not server[3].is_set()
     assert notify_tray._notify_action.isChecked()
-    # No reply at all, as during a slow startup: wait and retry (aw-qt#174).
-    assert not notify_tray._notify_action.isEnabled()
-    assert notify_tray._notify_retry.isActive()
-    notify_tray._notify_retry.stop()
+    # The server accepted the connection, it is just slow: keep the item
+    # usable rather than reporting it as still starting (aw-qt#174).
+    assert notify_tray._notify_action.isEnabled()
+    assert not notify_tray._notify_retry.isActive()
 
 
 @pytest.mark.parametrize("write_succeeded", [True, False])
