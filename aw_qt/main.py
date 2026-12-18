@@ -11,6 +11,7 @@ from typing import Optional, Sequence
 from time import sleep
 
 import click
+import platformdirs
 from PyQt6.QtCore import QLockFile
 from aw_core.log import setup_logging
 
@@ -48,10 +49,36 @@ def _python_server_started_by_us(manager: Manager) -> bool:
     on the port. ``/api/0/info`` does not say which server that is, so the caller
     cannot claim Python aw-server is running.
     """
-    for module in getattr(manager, "modules", None) or []:
-        if module.name == "aw-server":
-            return module.started and not module.adopted_external_server
-    return False
+    # ``manager.modules`` can hold a bundled and a system copy in arbitrary order,
+    # and only the one ``autostart`` launched is ``started``. Look at every copy.
+    return any(
+        module.name == "aw-server"
+        and module.started
+        and not module.adopted_external_server
+        for module in getattr(manager, "modules", None) or []
+    )
+
+
+def _rust_server_data_dir() -> Path:
+    """Where aw-server-rust keeps its SQLite databases for this user.
+
+    aw-core's platformdirs data dir on Windows is
+    %LOCALAPPDATA%\\activitywatch\\activitywatch (appauthor defaults to the
+    appname), but aw-server-rust stores data in %LOCALAPPDATA%\\activitywatch.
+    Linux and macOS layouts already agree.
+    """
+    import aw_core.dirs
+
+    if sys.platform == "win32":
+        return (
+            Path(
+                platformdirs.user_data_dir(
+                    aw_core.dirs._get_appname(), appauthor=False
+                )
+            )
+            / "aw-server-rust"
+        )
+    return Path(aw_core.dirs.get_data_dir("aw-server-rust"))
 
 
 def other_server_data_notice(
@@ -66,10 +93,7 @@ def other_server_data_notice(
     # true when aw-qt started it; an adopted external server may be aw-server-rust.
     if not python_server_started:
         return None
-    import aw_core.dirs
-
-    data_dir = Path(aw_core.dirs.get_data_dir("aw-server-rust"))
-    db_path = data_dir / f"sqlite{profile_suffix(profile)}.db"
+    db_path = _rust_server_data_dir() / f"sqlite{profile_suffix(profile)}.db"
     if not _rust_db_has_events(db_path):
         return None
     return (

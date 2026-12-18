@@ -90,7 +90,6 @@ def test_startup_notice_follows_the_server_that_actually_started(
     """When aw-qt adopts an already-running server, it cannot claim aw-server is running."""
     import sqlite3
 
-    import aw_core.dirs
     from aw_qt.manager import Module
 
     db_path = tmp_path / "sqlite.db"
@@ -98,10 +97,10 @@ def test_startup_notice_follows_the_server_that_actually_started(
         conn.execute("CREATE TABLE events (id INTEGER PRIMARY KEY, data TEXT)")
         conn.execute("INSERT INTO events (data) VALUES ('{}')")
         conn.commit()
-    monkeypatch.setattr(aw_core.dirs, "get_data_dir", lambda name: str(tmp_path))
+    main_module = importlib.import_module("aw_qt.main")
+    monkeypatch.setattr(main_module, "_rust_server_data_dir", lambda: tmp_path)
     monkeypatch.setenv("AW_PROFILE", "default")
 
-    main_module = importlib.import_module("aw_qt.main")
     settings = MagicMock(
         autostart_modules=["aw-server"], autostart_on_first_run=False, port=5600
     )
@@ -118,7 +117,9 @@ def test_startup_notice_follows_the_server_that_actually_started(
     ), patch.object(main_module.os, "setpgrp", create=True), patch(
         "aw_qt.trayicon.run", return_value=0
     ) as run:
-        manager.return_value.modules = [server]
+        # A stopped system copy listed ahead of the launched one must not hide it.
+        stopped_system = Module("aw-server", tmp_path / "system" / "aw-server", "system")
+        manager.return_value.modules = [stopped_system, server]
         result = CliRunner().invoke(main_module.main, ["--profile", "default"])
 
     assert result.exit_code == 0, result.output
