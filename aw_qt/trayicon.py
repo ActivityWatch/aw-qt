@@ -739,6 +739,7 @@ def run(
     port: Optional[int] = None,
     profile: str = DEFAULT_PROFILE,
     persist_toggles: bool = True,
+    startup_notice: Optional[str] = None,
 ) -> Any:
     global _quit_requested
     _quit_requested = False  # scope it to this run: exit() may have run earlier
@@ -831,6 +832,13 @@ def run(
     # appear empty when it is only set before the icon is visible.
     # See: https://github.com/ActivityWatch/aw-qt/issues/112
     trayIcon.setToolTip(trayIcon.toolTip())
+    if startup_notice:
+        trayIcon.showMessage(
+            "ActivityWatch",
+            startup_notice,
+            QSystemTrayIcon.MessageIcon.Information,
+            10000,
+        )
 
     QApplication.setQuitOnLastWindowClosed(False)
 
