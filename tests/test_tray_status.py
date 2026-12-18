@@ -1,5 +1,6 @@
 """Exercise the tray's scheduled crash-detection callback without a Qt event loop."""
 
+import errno
 import subprocess
 import time
 from contextlib import ExitStack
@@ -118,6 +119,56 @@ def test_status_check_only_restarts_crashes(returncode):
         # The cleared process must not be handled again on the next poll.
         check_status()
         assert module.start.call_count == (0 if returncode == 0 else 1)
+
+
+def test_server_module_with_unavailable_port_shows_dialog():
+    module, _ = make_module("aw-server", 1)
+    manager = make_manager(module)
+    tray = make_tray(module, manager)
+    err = OSError(errno.EADDRINUSE, "in use")
+
+    with ExitStack() as stack:
+        single_shot = enter_tray_patches(stack, module)
+        stack.enter_context(
+            patch.object(
+                module, "get_server_address", return_value=("127.0.0.1", 5600)
+            )
+        )
+        bind = stack.enter_context(
+            patch("aw_qt.trayicon.bind_error", return_value=err)
+        )
+        box = stack.enter_context(patch("aw_qt.trayicon.QMessageBox"))
+        stack.enter_context(patch("aw_qt.trayicon.QPushButton"))
+        TrayIcon._build_rootmenu(tray)
+        scheduled_status_callback(single_shot)()
+
+        bind.assert_called_once_with(5600, host="127.0.0.1")
+        module.start.assert_not_called()
+        module.stop.assert_called_once_with()
+        box.return_value.show.assert_called_once()
+        tray.showMessage.assert_not_called()
+        assert tray._restart_timestamps == {}
+
+
+def test_server_module_with_available_port_auto_restarts():
+    module, _ = make_module("aw-server", 1)
+    manager = make_manager(module)
+    tray = make_tray(module, manager)
+
+    with ExitStack() as stack:
+        single_shot = enter_tray_patches(stack, module)
+        stack.enter_context(
+            patch.object(
+                module, "get_server_address", return_value=("127.0.0.1", 5600)
+            )
+        )
+        stack.enter_context(patch("aw_qt.trayicon.bind_error", return_value=None))
+        TrayIcon._build_rootmenu(tray)
+        scheduled_status_callback(single_shot)()
+
+        module.start.assert_called_once_with(True, launch_guard=ANY)
+        tray.showMessage.assert_called_once()
+        assert tray._recent_restart_count(module.name) == 1
 
 
 def test_clean_exit_resets_restart_history():
