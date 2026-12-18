@@ -41,11 +41,30 @@ def _rust_db_has_events(db_path: Path) -> bool:
         return False
 
 
+def _python_server_started_by_us(manager: Manager) -> bool:
+    """Whether aw-qt launched Python aw-server itself, rather than adopting a running server.
+
+    ``Module.start`` sets ``adopted_external_server`` when something already answers
+    on the port. ``/api/0/info`` does not say which server that is, so the caller
+    cannot claim Python aw-server is running.
+    """
+    for module in getattr(manager, "modules", None) or []:
+        if module.name == "aw-server":
+            return module.started and not module.adopted_external_server
+    return False
+
+
 def other_server_data_notice(
-    profile: str, autostart_modules: Sequence[str]
+    profile: str,
+    autostart_modules: Sequence[str],
+    python_server_started: bool = True,
 ) -> Optional[str]:
     """Return a user notice if aw-qt is starting Python aw-server while aw-server-rust holds data."""
     if "aw-server-rust" in autostart_modules or "aw-server" not in autostart_modules:
+        return None
+    # The notice claims Python aw-server is what the user is running. That is only
+    # true when aw-qt started it; an adopted external server may be aw-server-rust.
+    if not python_server_started:
         return None
     import aw_core.dirs
 
@@ -190,7 +209,11 @@ def main(
         # An explicit --autostart-modules list overrides the opt-in notify path too
         manager.autostart_notify_if_enabled(port)
 
-    startup_notice = other_server_data_notice(profile, _autostart_modules)
+    startup_notice = other_server_data_notice(
+        profile,
+        _autostart_modules,
+        python_server_started=_python_server_started_by_us(manager),
+    )
     if startup_notice:
         logger.warning(startup_notice)
 

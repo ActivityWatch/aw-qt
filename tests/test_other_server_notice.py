@@ -47,3 +47,16 @@ def test_notice_uses_profile_suffix(tmp_path, monkeypatch):
     notice = other_server_data_notice("research", ["aw-server"])
     assert notice is not None
     assert "aw-server-rust" in notice
+
+
+def test_no_notice_when_python_server_did_not_start(tmp_path, monkeypatch):
+    """An adopted external server may be aw-server-rust, so the claim is unverifiable."""
+    _create_rust_db(tmp_path / "sqlite.db", with_event=True)
+    monkeypatch.setattr(aw_core.dirs, "get_data_dir", lambda name: str(tmp_path))
+
+    assert (
+        other_server_data_notice(
+            "default", ["aw-server"], python_server_started=False
+        )
+        is None
+    )
