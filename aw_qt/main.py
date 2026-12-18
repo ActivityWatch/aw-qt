@@ -26,6 +26,54 @@ from .profile import (
 logger = logging.getLogger(__name__)
 
 
+def _install_startup_signal_handlers(manager: Manager) -> threading.Event:
+    """Stop the modules on SIGTERM/SIGINT from the moment they can exist.
+
+    ``trayicon.run()`` installs its own handlers, but only after autostart has
+    spawned the server and watchers. A signal in that window used Python's
+    default handler: aw-qt died with -15 and its children kept running
+    (ActivityWatch/aw-qt#170). Raising SystemExit from the handler unwinds
+    ``main()`` wherever it was, including the --no-gui wait. Shutdown is
+    shutdown-aware (``Manager._shutting_down``), so a module being spawned
+    right now is retired instead of orphaned.
+
+    A signal landing while this thread is inside a module launch (after
+    ``Popen`` returned, before the module is marked started) cannot stop that
+    child yet. There the handler only stops everything else and records the
+    request in the returned event; the launch retires its own child when it
+    finishes and ``main()`` exits right after autostart.
+    """
+    exit_requested = threading.Event()
+    handling = False
+
+    def _handler(signum: int, _frame: object) -> None:
+        nonlocal handling
+        # A repeated signal must not re-enter and cut the shutdown short. Do
+        # not use SIG_IGN for this: children inherit ignored dispositions
+        # across exec, and a module spawned after it would ignore SIGTERM.
+        if handling:
+            return
+        handling = True
+        # Do not log from here. A signal can land while this thread is inside a
+        # log write, and any log call now raises "reentrant call inside
+        # BufferedWriter" until the handler returns. stop_all() and
+        # Module.stop() log too, so silence logging for the shutdown instead of
+        # letting that exception skip the stop.
+        logging.disable(logging.CRITICAL)
+        try:
+            manager.stop_all()
+        finally:
+            logging.disable(logging.NOTSET)
+        if manager.defer_exit_if_launching():
+            exit_requested.set()
+            return
+        sys.exit(0)
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, _handler)
+    return exit_requested
+
+
 def _acquire_single_instance_lock(profile: str) -> QLockFile:
     """Ensure only one instance of aw-qt runs at a time.
 
@@ -151,10 +199,14 @@ def main(
         autostart.ensure_enabled_on_first_run()
 
     manager = Manager(testing=testing)
+    startup_exit_requested = _install_startup_signal_handlers(manager)
     manager.autostart(_autostart_modules, port=port)
     if autostart_modules is None:
         # An explicit --autostart-modules list overrides the opt-in notify path too
         manager.autostart_notify_if_enabled(port)
+    if startup_exit_requested.is_set():
+        # A startup signal arrived mid-launch; the launch retired its child.
+        sys.exit(0)
 
     if not no_gui and not interactive_cli:
         from . import trayicon  # pylint: disable=import-outside-toplevel
@@ -169,7 +221,7 @@ def main(
         )
     elif interactive_cli:
         # just an experiment, don't really see the use right now
-        _interactive_cli(manager)
+        _interactive_cli(manager, startup_exit_requested)
         error_code = 0
     else:
         # wait for signal to quit
@@ -188,8 +240,8 @@ def main(
     sys.exit(error_code)
 
 
-def _interactive_cli(manager: Manager) -> None:
-    while True:
+def _interactive_cli(manager: Manager, exit_requested: threading.Event) -> None:
+    while not exit_requested.is_set():
         answer = input("> ")
         if answer == "q":
             break
