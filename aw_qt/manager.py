@@ -62,6 +62,10 @@ SUPPORTER_SETTINGS_KEY = "supporter"
 # the server answers (or after the wait times out).
 SERVER_DEPENDENT_MODULES = {"aw-sync"}
 
+# How long Module.stop() waits for a module to exit after terminate() before it
+# kills it. Long enough for a server to finish writing to its database.
+MODULE_STOP_TIMEOUT = 10.0
+
 
 def _select_wayland_watcher(available_names: Set[str]) -> Optional[str]:
     """Return the first available Wayland watcher implementation, if any."""
@@ -653,8 +657,10 @@ class Module:
     def stop(self) -> None:
         """
         Stops a module, and waits until it terminates.
+
+        A module that hasn't exited ``MODULE_STOP_TIMEOUT`` seconds after
+        terminate() is killed, so one that ignores SIGTERM can't hang shutdown.
         """
-        # TODO: What if a module doesn't stop? Add timeout to p.wait() and then do a p.kill() if timeout is hit
         if not self.started:
             logger.warning(
                 f"Tried to stop module {self.name}, but it hasn't been started"
@@ -681,7 +687,15 @@ class Module:
                 self._process.terminate()
             logger.debug(f"Waiting for module {self.name} to shut down")
             if self._process:
-                self._process.wait()
+                try:
+                    self._process.wait(timeout=MODULE_STOP_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    logger.warning(
+                        f"Module {self.name} didn't stop within "
+                        f"{MODULE_STOP_TIMEOUT:g}s, killing it"
+                    )
+                    self._process.kill()
+                    self._process.wait()
             logger.info(f"Stopped module {self.name}")
 
         assert not self.is_alive()
