@@ -299,6 +299,10 @@ class TrayIcon(QSystemTrayIcon):
             port = 5666 if testing else 5600
         self.port = port
         self.root_url = f"http://localhost:{port}"
+        # On macOS, Qt 6.10 requests to "localhost" never reach a server that
+        # listens on 127.0.0.1 only, as ours do. They time out instead.
+        api_host = "127.0.0.1" if sys.platform == "darwin" else "localhost"
+        self._settings_url = f"http://{api_host}:{port}/api/0/settings"
         self.activated.connect(self.on_activated)
 
         self._build_rootmenu()
@@ -368,7 +372,7 @@ class TrayIcon(QSystemTrayIcon):
         if self._notify_action is None or self._notify_reply is not None:
             return
         request = QNetworkRequest(
-            QtCore.QUrl(f"{self.root_url}/api/0/settings/{NOTIFY_SETTINGS_KEY}")
+            QtCore.QUrl(f"{self._settings_url}/{NOTIFY_SETTINGS_KEY}")
         )
         request.setTransferTimeout(500)
         reply = self._support_network.get(request)
@@ -415,7 +419,7 @@ class TrayIcon(QSystemTrayIcon):
         if self._support_action is None or self._support_reply is not None:
             return
         request = QNetworkRequest(
-            QtCore.QUrl(f"{self.root_url}/api/0/settings/{SUPPORTER_SETTINGS_KEY}")
+            QtCore.QUrl(f"{self._settings_url}/{SUPPORTER_SETTINGS_KEY}")
         )
         request.setTransferTimeout(500)
         reply = self._support_network.get(request)
