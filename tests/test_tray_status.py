@@ -134,6 +134,9 @@ def test_server_module_with_unavailable_port_shows_dialog():
                 module, "get_server_address", return_value=("127.0.0.1", 5600)
             )
         )
+        stack.enter_context(
+            patch.object(module, "_probe_external_server", return_value=False)
+        )
         bind = stack.enter_context(
             patch("aw_qt.trayicon.bind_error", return_value=err)
         )
@@ -162,6 +165,9 @@ def test_server_module_with_available_port_auto_restarts():
                 module, "get_server_address", return_value=("127.0.0.1", 5600)
             )
         )
+        stack.enter_context(
+            patch.object(module, "_probe_external_server", return_value=False)
+        )
         stack.enter_context(patch("aw_qt.trayicon.bind_error", return_value=None))
         TrayIcon._build_rootmenu(tray)
         scheduled_status_callback(single_shot)()
@@ -169,6 +175,28 @@ def test_server_module_with_available_port_auto_restarts():
         module.start.assert_called_once_with(True, launch_guard=ANY)
         tray.showMessage.assert_called_once()
         assert tray._recent_restart_count(module.name) == 1
+
+
+def test_port_held_by_a_running_activitywatch_server_is_adopted_again():
+    module, _ = make_module("aw-server", None)
+    module._process = None  # adopted: aw-qt never started it
+    manager = make_manager(module)
+    tray = make_tray(module, manager)
+
+    with ExitStack() as stack:
+        single_shot = enter_tray_patches(stack, module)
+        # Too busy for the periodic check, but it answers when asked again.
+        stack.enter_context(
+            patch.object(module, "_probe_external_server", return_value=True)
+        )
+        bind = stack.enter_context(patch("aw_qt.trayicon.bind_error"))
+        box = stack.enter_context(patch("aw_qt.trayicon.QMessageBox"))
+        TrayIcon._build_rootmenu(tray)
+        scheduled_status_callback(single_shot)()
+
+        bind.assert_not_called()
+        box.return_value.show.assert_not_called()
+        module.start.assert_called_once_with(True, launch_guard=ANY)
 
 
 def test_clean_exit_resets_restart_history():

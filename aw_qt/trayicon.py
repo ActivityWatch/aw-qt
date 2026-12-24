@@ -637,7 +637,12 @@ class TrayIcon(QSystemTrayIcon):
                     # repeated failure. Mirrors the manual toggle/restart paths.
                     self._restart_timestamps.pop(module.name, None)
                     continue
-                if module.name in SERVER_MODULES:
+                # An ActivityWatch server that answers on the port is no obstacle:
+                # started by systemd or left over, and only busy for a moment when
+                # it was last asked. The restart below adopts it again.
+                if module.name in SERVER_MODULES and not module._probe_external_server(
+                    self.testing, timeout=1.0
+                ):
                     address = module.get_server_address(self.testing)
                     if address is not None:
                         host, port = address
