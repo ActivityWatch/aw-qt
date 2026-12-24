@@ -304,7 +304,8 @@ def _discover_modules_in_directory(path: str) -> List["Module"]:
     for path in matches:
         basename = os.path.basename(path)
         name = _filename_to_name(basename)
-        if name in ignored_filenames:
+        # aw-server-rust ships a systemd unit (aw-server.service) next to its binary
+        if name in ignored_filenames or name.endswith(".service"):
             continue
         if is_executable(path, basename) and basename.startswith("aw-"):
             modules.append(Module(name, Path(path), "bundled"))
@@ -940,6 +941,41 @@ class Manager:
             self._starting[module.name] = request
         self._spawn_claimed((module, request))
         return module.started
+
+    def supervise(self, interval: float = 5.0) -> None:
+        """Restart crashed modules until shutdown, for running without a tray.
+
+        Same policy as the tray's check: up to 3 restarts per module in 10
+        minutes, and a clean exit (code 0) is left alone.
+        """
+        restarts: Dict[Module, List[float]] = {}
+        # A signal handler may run stop_all() during a restart below and return
+        # here, so shutdown has to end the loop too.
+        while not self._shutting_down:
+            sleep(interval)
+            for module in self.get_unexpected_stops():
+                if module.exited_cleanly():
+                    logger.info(f"Module {module.name} exited cleanly, not restarting")
+                    module.clear_exited_process()
+                    restarts.pop(module, None)
+                    continue
+                now = monotonic()
+                recent = [t for t in restarts.get(module, []) if t > now - 600]
+                if len(recent) >= 3:
+                    logger.error(
+                        f"Module {module.name} keeps crashing, not restarting it again"
+                    )
+                    module.stop()
+                    continue
+                restarts[module] = recent + [now]
+                logger.warning(
+                    f"Module {module.name} crashed, restarting it "
+                    f"(attempt {len(recent) + 1}/3)"
+                )
+                try:
+                    self.restart(module)
+                except Exception:
+                    logger.exception(f"Failed to restart module {module.name}")
 
     def toggle(self, module: Module) -> bool:
         """Apply a tray choice to the selected copy, cancelling deferred startup."""
