@@ -92,10 +92,17 @@ def _home() -> Path:
 
 
 def _profile() -> str:
-    """Return the active named profile, or ``default`` when none is exported."""
-    from .profile import profile_from_env
+    """Return the active named profile, or ``default`` when none is exported.
 
-    return profile_from_env()
+    Read under ``_spawn_env_lock``: config lookups on another thread rewrite
+    ``AW_PROFILE`` temporarily via ``_with_profile_env``, and the tray's
+    background "Start at login" probe would otherwise see that rewrite and
+    report the default profile's login state (ActivityWatch/aw-qt#167).
+    """
+    from .profile import _spawn_env_lock, profile_from_env
+
+    with _spawn_env_lock:
+        return profile_from_env()
 
 
 def _profile_suffix() -> str:

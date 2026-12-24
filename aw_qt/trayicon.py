@@ -18,6 +18,7 @@ from PyQt6.QtGui import QAction, QIcon
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWidgets import (
     QApplication,
+    QDialog,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -732,7 +733,14 @@ class TrayIcon(QSystemTrayIcon):
                 add_module_menuitem(module)
 
 
+# Set by exit(). QApplication.quit() does nothing until app.exec() runs, so a
+# SIGTERM/SIGINT during the system-tray wait or its error dialog in run() would
+# stop the modules but leave aw-qt running, holding its single-instance lock.
+_quit_requested = False
+
+
 def exit(manager: Manager) -> None:
+    global _quit_requested
     # TODO: Do cleanup actions
     # TODO: Save state for resume
     print("Shutdown initiated, stopping all services...")
@@ -740,7 +748,31 @@ def exit(manager: Manager) -> None:
     # Terminate entire process group, just in case.
     # os.killpg(0, signal.SIGINT)
 
+    _quit_requested = True
+    _end_event_loops()
+
+
+def _end_event_loops() -> None:
+    # A modal dialog (e.g. the "no system tray" error) runs its own event loop;
+    # end it so run() can return.
+    modal = QApplication.activeModalWidget()
+    if isinstance(modal, QDialog):
+        modal.reject()
+    elif modal is not None:
+        modal.close()
     QApplication.quit()
+
+
+def _honour_pending_quit() -> None:
+    """Scheduled with a 0 ms timer before a blocking event loop starts.
+
+    A signal handled after the last ``_quit_requested`` check but before the
+    loop runs would otherwise be lost: QApplication.quit() is a no-op outside
+    a running loop and there is no modal dialog to reject yet. The timer fires
+    once the loop (the dialog's or app.exec()'s) is running, and ends it.
+    """
+    if _quit_requested:
+        _end_event_loops()
 
 
 def run(
@@ -750,6 +782,8 @@ def run(
     profile: str = DEFAULT_PROFILE,
     persist_toggles: bool = True,
 ) -> Any:
+    global _quit_requested
+    _quit_requested = False  # scope it to this run: exit() may have run earlier
     logger.info("Creating trayicon...")
     # print(QIcon.themeSearchPaths())
 
@@ -798,15 +832,22 @@ def run(
             time.sleep(1)
             # Process events so Qt can detect tray availability changes
             app.processEvents()
+            if _quit_requested:
+                return 0
             if QSystemTrayIcon.isSystemTrayAvailable():
                 logger.info(f"System tray became available after {i + 1}s")
                 break
         else:
+            if _quit_requested:
+                return 0
+            QtCore.QTimer.singleShot(0, _honour_pending_quit)
             QMessageBox.critical(
                 widget,
                 "Systray",
                 "I couldn't detect any system tray on this system. Either get one or run the ActivityWatch modules from the console.",
             )
+            if _quit_requested:
+                return 0
             sys.exit(1)
 
     if sys.platform == "darwin":
@@ -836,5 +877,8 @@ def run(
     QApplication.setQuitOnLastWindowClosed(False)
 
     logger.info("Initialized aw-qt and trayicon successfully")
+    if _quit_requested:
+        return 0  # signalled while the tray was being set up
+    QtCore.QTimer.singleShot(0, _honour_pending_quit)
     # Run the application, blocks until quit
     return app.exec()
