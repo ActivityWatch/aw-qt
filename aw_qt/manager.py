@@ -454,6 +454,11 @@ class Module:
     def __repr__(self) -> str:
         return f"<Module {self.name} at {self.path}>"
 
+    @property
+    def adopted_external_server(self) -> bool:
+        """True if this module is reusing an already-running server instead of its own."""
+        return self._external_server
+
     def _get_server_port(self, testing: bool) -> Optional[int]:
         if self.name not in ("aw-server", "aw-server-rust"):
             return None
