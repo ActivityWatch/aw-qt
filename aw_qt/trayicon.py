@@ -39,7 +39,7 @@ from .manager import (
     write_notify_enabled,
 )
 from .profile import DEFAULT_PROFILE, TESTING_PROFILE
-from .wayland import GNOME_EXTENSION_URL, gnome_extension_missing, no_tray_message
+from .wayland import GNOME_EXTENSION_URL, check_gnome_extension, no_tray_message
 
 logger = logging.getLogger(__name__)
 
@@ -404,8 +404,9 @@ class TrayIcon(QSystemTrayIcon):
         """Say so when GNOME will not tell aw-awatcher which window is active."""
         if not any(m.name == AWATCHER_MODULE and m.started for m in self.manager.modules):
             return
-        if not gnome_extension_missing():
-            return
+        check_gnome_extension(self, self._on_gnome_extension_missing)
+
+    def _on_gnome_extension_missing(self) -> None:
         logger.warning(
             "GNOME on Wayland without the Focused Window D-Bus extension: "
             f"most windows will not be recorded. Install it from {GNOME_EXTENSION_URL}"

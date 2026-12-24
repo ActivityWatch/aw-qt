@@ -1,6 +1,10 @@
 """Shared Wayland session detection and watcher identities."""
 
 import os
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from PyQt6.QtCore import QObject
 
 # Both implementations report window and AFK activity. Prefer the standalone
 # watcher for automatic selection; aw-awatcher ships in the Linux desktop bundle.
@@ -45,11 +49,19 @@ def no_tray_message() -> str:
     )
 
 
-def gnome_extension_missing() -> bool:
-    """Return True if this is GNOME on Wayland without the extension aw-awatcher needs."""
+def check_gnome_extension(parent: "QObject", on_missing: Callable[[], None]) -> None:
+    """Call on_missing if this is GNOME on Wayland without the extension aw-awatcher needs.
+
+    Doesn't wait for the answer: right after login GNOME Shell can be slow.
+    """
     if not (_is_wayland() and _is_gnome()):
-        return False
-    from PyQt6.QtDBus import QDBus, QDBusConnection, QDBusMessage
+        return
+    from PyQt6.QtDBus import (
+        QDBusConnection,
+        QDBusMessage,
+        QDBusPendingCallWatcher,
+        QDBusPendingReply,
+    )
 
     # The same call aw-awatcher makes to find out whether it can run.
     call = QDBusMessage.createMethodCall(
@@ -58,10 +70,18 @@ def gnome_extension_missing() -> bool:
         "org.gnome.shell.extensions.FocusedWindow",
         "Get",
     )
-    reply = QDBusConnection.sessionBus().call(call, QDBus.CallMode.Block, 1000)
-    # Any other error (no answer in time, no window in focus) doesn't say that
-    # the extension is missing.
-    return reply.errorName() in (
-        "org.freedesktop.DBus.Error.UnknownMethod",
-        "org.freedesktop.DBus.Error.UnknownObject",
+    watcher = QDBusPendingCallWatcher(
+        QDBusConnection.sessionBus().asyncCall(call), parent
     )
+
+    def finished() -> None:
+        # Any other error (no answer in time, no window in focus) doesn't say that
+        # the extension is missing.
+        if QDBusPendingReply(watcher).error().name() in (
+            "org.freedesktop.DBus.Error.UnknownMethod",
+            "org.freedesktop.DBus.Error.UnknownObject",
+        ):
+            on_missing()
+        watcher.deleteLater()
+
+    watcher.finished.connect(finished)
