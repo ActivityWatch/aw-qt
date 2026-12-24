@@ -17,3 +17,34 @@ def _is_wayland() -> bool:
     if os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland":
         return True
     return False
+
+
+# GNOME tells no program which window is active. aw-awatcher gets it from this
+# GNOME Shell extension, which the user has to install.
+GNOME_EXTENSION_URL = (
+    "https://extensions.gnome.org/extension/5592/focused-window-d-bus/"
+)
+
+
+def gnome_extension_missing() -> bool:
+    """Return True if this is GNOME on Wayland without the extension aw-awatcher needs."""
+    if not _is_wayland():
+        return False
+    if "gnome" not in os.environ.get("XDG_CURRENT_DESKTOP", "").lower():
+        return False
+    from PyQt6.QtDBus import QDBus, QDBusConnection, QDBusMessage
+
+    # The same call aw-awatcher makes to find out whether it can run.
+    call = QDBusMessage.createMethodCall(
+        "org.gnome.Shell",
+        "/org/gnome/shell/extensions/FocusedWindow",
+        "org.gnome.shell.extensions.FocusedWindow",
+        "Get",
+    )
+    reply = QDBusConnection.sessionBus().call(call, QDBus.CallMode.Block, 1000)
+    # Any other error (no answer in time, no window in focus) doesn't say that
+    # the extension is missing.
+    return reply.errorName() in (
+        "org.freedesktop.DBus.Error.UnknownMethod",
+        "org.freedesktop.DBus.Error.UnknownObject",
+    )

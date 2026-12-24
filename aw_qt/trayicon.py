@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
 from . import autostart
 from .config import child_environment, dashboard_auth, persist_module_autostart
 from .manager import (
+    AWATCHER_MODULE,
     NOTIFY_MODULE,
     NOTIFY_SETTINGS_KEY,
     SUPPORTER_SETTINGS_KEY,
@@ -38,6 +39,7 @@ from .manager import (
     write_notify_enabled,
 )
 from .profile import DEFAULT_PROFILE, TESTING_PROFILE
+from .wayland import GNOME_EXTENSION_URL, gnome_extension_missing
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +242,7 @@ class TrayIcon(QSystemTrayIcon):
         self._autostart_probed.connect(self._apply_autostart_probe)
         self._notify_action: Optional[QAction] = None
         self._support_action: Optional[QAction] = None
+        self._gnome_action: Optional[QAction] = None
         self._support_network = QNetworkAccessManager(self)
         self._support_reply: Optional[QNetworkReply] = None
         self._notify_reply: Optional[QNetworkReply] = None
@@ -252,6 +255,8 @@ class TrayIcon(QSystemTrayIcon):
         self.activated.connect(self.on_activated)
 
         self._build_rootmenu()
+        # The tray needs a moment before it can show a message
+        QtCore.QTimer.singleShot(3000, self._check_gnome_extension)
 
     def _recent_restart_count(self, module_name: str) -> int:
         """Count restarts within the sliding time window."""
@@ -395,6 +400,27 @@ class TrayIcon(QSystemTrayIcon):
 
         reply.finished.connect(finished)
 
+    def _check_gnome_extension(self) -> None:
+        """Say so when GNOME will not tell aw-awatcher which window is active."""
+        if not any(m.name == AWATCHER_MODULE and m.started for m in self.manager.modules):
+            return
+        if not gnome_extension_missing():
+            return
+        logger.warning(
+            "GNOME on Wayland without the Focused Window D-Bus extension: "
+            f"most windows will not be recorded. Install it from {GNOME_EXTENSION_URL}"
+        )
+        if self._gnome_action is not None:
+            self._gnome_action.setVisible(True)
+        self.showMessage(
+            "ActivityWatch can't see your windows",
+            # GNOME cuts the banner off after about 60 characters
+            "Click its tray icon to install the missing GNOME extension, "
+            "then restart ActivityWatch.",
+            QSystemTrayIcon.MessageIcon.Warning,
+            10000,
+        )
+
     def _on_notify_toggled(self) -> None:
         """Persist the opt-in flag, then start/stop aw-notify right away."""
         if self._notify_action is None:
@@ -507,6 +533,13 @@ class TrayIcon(QSystemTrayIcon):
         self._refresh_support_action()
         # The flag is set from the web UI's Settings page, so re-read it on open
         menu.aboutToShow.connect(self._refresh_support_action)
+
+        self._gnome_action = menu.addAction(
+            "Install GNOME extension to record windows",
+            lambda: open_url(GNOME_EXTENSION_URL),
+        )
+        if self._gnome_action is not None:
+            self._gnome_action.setVisible(False)
 
         menu.addSeparator()
 
