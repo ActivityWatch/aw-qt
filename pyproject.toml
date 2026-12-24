@@ -42,6 +42,7 @@ PyQt6-Qt6 = [
 mypy = "*"
 PyQt6-stubs = { git = "https://github.com/TilmanK/PyQt6-stubs", rev = "main" }
 flake8 = "*"
+pytest = "*"
 pyinstaller = ">=6.6"
 types-click = "*"
 
