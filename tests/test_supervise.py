@@ -1,6 +1,7 @@
 """``aw-qt --no-gui`` restarts crashed modules, as the tray does."""
 
 import logging
+import subprocess
 import sys
 import threading
 import time
@@ -57,6 +58,31 @@ def test_module_that_keeps_crashing_is_given_up_and_named(run_supervised, caplog
     _, starts = run_supervised("exit 1", lambda m, n: n == 4 and not m.started)
     assert starts == 4  # the first start and three restarts
     assert "aw-fake-watcher keeps crashing" in caplog.text
+
+
+@pytest.mark.parametrize("failures", [1, 99])
+def test_failed_relaunch_uses_the_same_attempts(
+    run_supervised, tmp_path, monkeypatch, caplog, failures
+):
+    # E.g. the binary is being replaced by an upgrade when the module dies
+    marker = tmp_path / "crashed"
+    body = f"[ -e {marker} ] || {{ touch {marker}; exit 1; }}\nexec sleep 60"
+    real_popen = subprocess.Popen
+    calls = []
+
+    def popen(*args, **kwargs):
+        calls.append(args)
+        if 1 < len(calls) <= 1 + failures:
+            raise FileNotFoundError("being replaced")
+        return real_popen(*args, **kwargs)
+
+    monkeypatch.setattr("aw_qt.manager.subprocess.Popen", popen)
+    if failures == 1:
+        module, starts = run_supervised(body, lambda m, n: n == 2 and m.is_alive())
+        assert starts == 2 and len(calls) == 3
+    else:
+        run_supervised(body, lambda m, n: "keeps crashing" in caplog.text)
+        assert len(calls) == 4  # the first start and three attempts
 
 
 def test_clean_exit_is_not_restarted(run_supervised):

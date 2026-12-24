@@ -949,11 +949,14 @@ class Manager:
         minutes, and a clean exit (code 0) is left alone.
         """
         restarts: Dict[Module, List[float]] = {}
+        # Launches that raised: no longer marked started, so not found as stopped
+        failed: List[Module] = []
         # A signal handler may run stop_all() during a restart below and return
         # here, so shutdown has to end the loop too.
         while not self._shutting_down:
             sleep(interval)
-            for module in self.get_unexpected_stops():
+            stopped, failed = self.get_unexpected_stops() + failed, []
+            for module in stopped:
                 if module.exited_cleanly():
                     logger.info(f"Module {module.name} exited cleanly, not restarting")
                     module.clear_exited_process()
@@ -965,7 +968,7 @@ class Manager:
                     logger.error(
                         f"Module {module.name} keeps crashing, not restarting it again"
                     )
-                    module.stop()
+                    module.clear_exited_process()
                     continue
                 restarts[module] = recent + [now]
                 logger.warning(
@@ -976,6 +979,7 @@ class Manager:
                     self.restart(module)
                 except Exception:
                     logger.exception(f"Failed to restart module {module.name}")
+                    failed.append(module)
 
     def toggle(self, module: Module) -> bool:
         """Apply a tray choice to the selected copy, cancelling deferred startup."""

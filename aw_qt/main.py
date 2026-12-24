@@ -175,7 +175,7 @@ def main(
         try:
             manager.supervise()
         except KeyboardInterrupt:
-            pass
+            pass  # Ctrl+C: stop the modules below
 
         error_code = 0
 
