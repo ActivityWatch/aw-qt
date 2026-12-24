@@ -121,13 +121,15 @@ def open_url(url: str) -> None:
     webbrowser.open(url)
 
 
+# Log, don't print, in tray actions: once the terminal that started aw-qt has been
+# closed, print() raises OSError and the action would stop right there.
 def open_webui(root_url: str) -> None:
-    print("Opening dashboard")
+    logger.info("Opening dashboard")
     open_url(root_url)
 
 
 def open_apibrowser(root_url: str) -> None:
-    print("Opening api browser")
+    logger.info("Opening api browser")
     open_url(root_url + "/api")
 
 
@@ -136,7 +138,7 @@ SUPPORT_URL = "https://activitywatch.net/go/?src=qt-tray"
 
 
 def open_support() -> None:
-    print("Opening support page")
+    logger.info("Opening support page")
     open_url(SUPPORT_URL)
 
 
@@ -701,7 +703,7 @@ def exit(manager: Manager) -> None:
     global _quit_requested
     # TODO: Do cleanup actions
     # TODO: Save state for resume
-    print("Shutdown initiated, stopping all services...")
+    logger.info("Shutdown initiated, stopping all services...")
     manager.stop_all()
     # Terminate entire process group, just in case.
     # os.killpg(0, signal.SIGINT)

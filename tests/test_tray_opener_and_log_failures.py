@@ -1,9 +1,11 @@
 """Opening a URL or reading a crashed module's log must not raise in a Qt slot."""
 
+import logging
 import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import aw_core.log
 import pytest
@@ -139,3 +141,37 @@ def test_webbrowser_fallback_does_not_log_dashboard_token(monkeypatch, caplog, o
 
     assert "http://127.0.0.1:5600" in caplog.text
     assert "sekrit-key" not in caplog.text
+
+
+@pytest.mark.parametrize("action", ["dashboard", "api", "support", "quit"])
+def test_tray_actions_work_after_the_terminal_was_closed(monkeypatch, action):
+    # aw-qt outlives the terminal it was started from. Every write to that
+    # terminal then fails with EIO, which must not stop the action itself.
+    class ClosedTerminal:
+        def write(self, *args):
+            raise OSError(5, "Input/output error")
+
+        flush = write
+
+    done = []
+    monkeypatch.setattr(trayicon, "open_url", done.append)
+    monkeypatch.setattr(trayicon, "_end_event_loops", lambda: done.append("quit"))
+    monkeypatch.setattr(trayicon, "_quit_requested", False)
+    monkeypatch.setattr(sys, "stdout", ClosedTerminal())
+    monkeypatch.setattr(sys, "stderr", ClosedTerminal())
+    handler = logging.StreamHandler(sys.stderr)
+    trayicon.logger.addHandler(handler)
+    manager = MagicMock()
+    try:
+        {
+            "dashboard": lambda: trayicon.open_webui("http://localhost:5600"),
+            "api": lambda: trayicon.open_apibrowser("http://localhost:5600"),
+            "support": trayicon.open_support,
+            "quit": lambda: trayicon.exit(manager),
+        }[action]()
+    finally:
+        trayicon.logger.removeHandler(handler)
+
+    assert len(done) == 1
+    if action == "quit":
+        manager.stop_all.assert_called_once_with()
