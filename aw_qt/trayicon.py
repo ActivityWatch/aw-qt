@@ -27,7 +27,12 @@ from PyQt6.QtWidgets import (
 )
 
 from . import autostart
-from .config import child_environment, dashboard_auth, persist_module_autostart
+from .config import (
+    SERVER_MODULES,
+    child_environment,
+    dashboard_auth,
+    persist_module_autostart,
+)
 from .manager import (
     AWATCHER_MODULE,
     NOTIFY_MODULE,
@@ -39,6 +44,7 @@ from .manager import (
     write_notify_enabled,
 )
 from .profile import DEFAULT_PROFILE, TESTING_PROFILE
+from .serverport import bind_error, describe_bind_error
 from .wayland import GNOME_EXTENSION_URL, gnome_extension_missing, no_tray_message
 
 logger = logging.getLogger(__name__)
@@ -615,6 +621,27 @@ class TrayIcon(QSystemTrayIcon):
 
             box.show()
 
+        def show_server_port_unavailable_dialog(
+            module: Module, host: str, port: int, err: OSError
+        ) -> None:
+            box = QMessageBox(self._parent)
+            box.setIcon(QMessageBox.Icon.Critical)
+            box.setText(f"{module.name} can't start: {host}:{port} is unavailable")
+            box.setInformativeText(describe_bind_error(port, err))
+            box.setDetailedText(module.read_log(self.testing))
+
+            restart_button = QPushButton("Restart", box)
+
+            def on_manual_restart() -> None:
+                self._restart_timestamps.pop(module.name, None)
+                self.manager.restart(module)
+
+            restart_button.clicked.connect(on_manual_restart)
+            box.addButton(restart_button, QMessageBox.ButtonRole.AcceptRole)
+            box.setStandardButtons(QMessageBox.StandardButton.Cancel)
+
+            box.show()
+
         def rebuild_modules_menu() -> None:
             for action in modulesMenu.actions():
                 if action.isEnabled():
@@ -643,6 +670,26 @@ class TrayIcon(QSystemTrayIcon):
                     # repeated failure. Mirrors the manual toggle/restart paths.
                     self._restart_timestamps.pop(module.name, None)
                     continue
+                # An ActivityWatch server that answers on the port is no obstacle:
+                # started by systemd or left over, and only busy for a moment when
+                # it was last asked. The restart below adopts it again.
+                if module.name in SERVER_MODULES and not module._probe_external_server(
+                    self.testing, timeout=1.0
+                ):
+                    address = module.get_server_address(self.testing)
+                    if address is not None:
+                        host, port = address
+                        port_err = bind_error(port, host=host)
+                        if port_err is not None:
+                            logger.error(
+                                f"{module.name} cannot bind {host}:{port}: {port_err}"
+                            )
+                            show_server_port_unavailable_dialog(
+                                module, host, port, port_err
+                            )
+                            module.stop()
+                            self._restart_timestamps.pop(module.name, None)
+                            continue
                 recent = self._recent_restart_count(module.name)
                 if recent < self.MAX_AUTO_RESTARTS:
                     logger.info(
