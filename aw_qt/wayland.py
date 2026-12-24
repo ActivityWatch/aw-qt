@@ -26,11 +26,28 @@ GNOME_EXTENSION_URL = (
 )
 
 
+def _is_gnome() -> bool:
+    return "gnome" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
+
+
+def no_tray_message() -> str:
+    """What to tell a user whose desktop shows no tray icons."""
+    if _is_gnome():
+        return (
+            "GNOME shows no tray icons by itself, and ActivityWatch needs one. "
+            "Install the extension \"AppIndicator and KStatusNotifierItem Support\", "
+            "then start ActivityWatch again:\n\n"
+            "https://extensions.gnome.org/extension/615/appindicator-support/"
+        )
+    return (
+        "I couldn't detect any system tray on this system. Either get one or "
+        "run the ActivityWatch modules from the console."
+    )
+
+
 def gnome_extension_missing() -> bool:
     """Return True if this is GNOME on Wayland without the extension aw-awatcher needs."""
-    if not _is_wayland():
-        return False
-    if "gnome" not in os.environ.get("XDG_CURRENT_DESKTOP", "").lower():
+    if not (_is_wayland() and _is_gnome()):
         return False
     from PyQt6.QtDBus import QDBus, QDBusConnection, QDBusMessage
 

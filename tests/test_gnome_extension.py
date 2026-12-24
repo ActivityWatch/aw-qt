@@ -58,3 +58,9 @@ def test_tray_offers_the_extension(app, monkeypatch, started, missing):
     assert tray.showMessage.called is (started and missing)
     tray._gnome_action.trigger()
     assert opened == [wayland.GNOME_EXTENSION_URL]
+
+
+@pytest.mark.parametrize("desktop, names_it", [("GNOME", True), ("sway", False), ("", False)])
+def test_no_tray_message_names_the_gnome_extension(monkeypatch, desktop, names_it):
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", desktop)
+    assert ("AppIndicator" in wayland.no_tray_message()) is names_it

@@ -39,7 +39,7 @@ from .manager import (
     write_notify_enabled,
 )
 from .profile import DEFAULT_PROFILE, TESTING_PROFILE
-from .wayland import GNOME_EXTENSION_URL, gnome_extension_missing
+from .wayland import GNOME_EXTENSION_URL, gnome_extension_missing, no_tray_message
 
 logger = logging.getLogger(__name__)
 
@@ -835,7 +835,7 @@ def run(
             QMessageBox.critical(
                 widget,
                 "Systray",
-                "I couldn't detect any system tray on this system. Either get one or run the ActivityWatch modules from the console.",
+                no_tray_message(),
             )
             if _quit_requested:
                 return 0
