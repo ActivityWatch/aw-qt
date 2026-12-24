@@ -733,6 +733,32 @@ def _honour_pending_quit() -> None:
         _end_event_loops()
 
 
+_QT_LOG_LEVELS = {
+    QtCore.QtMsgType.QtDebugMsg: logging.DEBUG,
+    QtCore.QtMsgType.QtInfoMsg: logging.INFO,
+    QtCore.QtMsgType.QtWarningMsg: logging.WARNING,
+}
+
+
+def _handle_qt_message(
+    manager: Manager, msg_type: QtCore.QtMsgType, message: Optional[str]
+) -> None:
+    """Log what Qt reports, and stop the modules if it is about to end aw-qt.
+
+    When the X server goes away (logout, crash), Qt logs this message and then
+    calls C's exit(), which skips all Python cleanup. The server would keep
+    running, and the next aw-qt would take it for one that is managed elsewhere
+    and never stop it, not even on Quit.
+    """
+    logger.log(_QT_LOG_LEVELS.get(msg_type, logging.ERROR), "Qt: %s", message)
+    if message and "Did the X11 server die?" in message:
+        # The session often sends SIGTERM at the same moment. exit() would then
+        # interrupt the wait for a module and deadlock in a second one.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        manager.stop_all()
+
+
 def run(
     manager: Manager,
     testing: bool = False,
@@ -838,5 +864,14 @@ def run(
     if _quit_requested:
         return 0  # signalled while the tray was being set up
     QtCore.QTimer.singleShot(0, _honour_pending_quit)
-    # Run the application, blocks until quit
-    return app.exec()
+    QtCore.qInstallMessageHandler(
+        lambda msg_type, _context, message: _handle_qt_message(
+            manager, msg_type, message
+        )
+    )
+    try:
+        # Run the application, blocks until quit
+        return app.exec()
+    finally:
+        # Qt may still log while Python shuts down
+        QtCore.qInstallMessageHandler(None)
