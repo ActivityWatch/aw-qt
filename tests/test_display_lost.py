@@ -1,9 +1,14 @@
-"""aw-qt must not leave its modules behind when the X server goes away (logout)."""
+"""aw-qt must not leave its modules behind when Qt ends it.
+
+Qt does that when the X server goes away (logout), and when it can't start.
+"""
 
 import os
 import signal
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 from PyQt6 import QtCore
@@ -28,8 +33,10 @@ def manager(tmp_path):
     module = Module("aw-test-module", tmp_path / "aw-test-module", "bundled")
     module._process = subprocess.Popen([sys.executable, "-c", code])
     module.started = True
+    deadline = time.monotonic() + 30
     while not ready.exists():
-        assert module.is_alive()
+        assert module.is_alive() and time.monotonic() < deadline
+        time.sleep(0.01)
     manager = Manager()
     manager.modules = [module]
     process = module._process
@@ -77,3 +84,32 @@ def test_sigterm_during_the_stop_does_not_hang(manager, qt_messages):
     killer.wait()
     assert calls == []
     assert not manager.modules[0].is_alive()
+
+
+def test_modules_are_stopped_when_another_thread_reports_it(manager, qt_messages):
+    # signal.signal() raises off the main thread, and that must not get in the way
+    thread = threading.Thread(target=QtCore.qWarning, args=(X_SERVER_GONE.encode(),))
+    thread.start()
+    thread.join()
+    assert not manager.modules[0].is_alive()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="abort() can open a dialog")
+def test_modules_are_stopped_when_qt_cannot_start(manager):
+    # As when libxcb-cursor is missing: Qt finds no platform plugin and aborts.
+    code = (
+        "import os, signal, sys\n"
+        "from aw_qt import trayicon\n"
+        "class Manager:\n"
+        "    def stop_all(self):\n"
+        "        os.kill(int(sys.argv[1]), signal.SIGTERM)\n"
+        "trayicon.run(Manager())\n"
+    )
+    process = manager.modules[0]._process
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(process.pid)],
+        env={**os.environ, "QT_QPA_PLATFORM": "no-such-platform"},
+        timeout=60,
+    )
+    assert result.returncode == -signal.SIGABRT
+    assert process.wait(timeout=10) == 0
