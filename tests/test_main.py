@@ -174,7 +174,8 @@ main(["--profile", "output-test", "--autostart-modules=aw-test-output"])
     assert result.returncode == 0, result.stderr
     if broken_fd != 1:
         assert "child stdout\n" in result.stdout
-        assert "Opening dashboard\n" in result.stdout
-        assert "Shutdown initiated, stopping all services...\n" in result.stdout
     if broken_fd != 2:
         assert "child stderr\n" in result.stderr
+        # The tray actions log, and the log goes to stderr
+        assert "Opening dashboard" in result.stderr
+        assert "Shutdown initiated, stopping all services..." in result.stderr
