@@ -234,7 +234,6 @@ class TrayIcon(QSystemTrayIcon):
         # autostart_modules (off when --autostart-modules overrides the config).
         self.persist_toggles = persist_toggles
         self._restart_timestamps: Dict[str, List[float]] = {}
-        self._announced_refusal_port: Optional[int] = None
         self._autostart_action: Optional[QAction] = None
         self._autostart_probe_seq = 0
         self._autostart_probe_running = False
@@ -262,12 +261,13 @@ class TrayIcon(QSystemTrayIcon):
         return sum(1 for t in timestamps if t > cutoff)
 
     def _show_refusal(self) -> None:
-        self._announced_refusal_port = self.manager.foreign_server_port
         self.showMessage(
-            "ActivityWatch",
-            f"Server on port {self.manager.foreign_server_port} was refused or "
-            "could not be verified, so dependent modules are stopped. Fix the "
-            "server or its port, then restart ActivityWatch.",
+            "ActivityWatch is not recording",
+            f"The server on port {self.manager.foreign_server_port} could not be "
+            "confirmed as this account's; it may be another user's. Set another "
+            "port for this account in the aw-server and aw-client configs. If "
+            "you use that server on purpose, remove the server from "
+            "autostart_modules in the aw-qt config. Then restart ActivityWatch.",
             QSystemTrayIcon.MessageIcon.Warning,
             15000,
         )
@@ -424,14 +424,7 @@ class TrayIcon(QSystemTrayIcon):
         # decision. Spawn runs after release: it takes _spawn_env_lock.
         claimed = None
         with self.manager._notify_lock:
-            # A server start on another thread may have recorded a refusal
-            # while this callback waited for the lock; re-check before writing.
-            refused = self.manager.foreign_server_port is not None
-            saved = not refused and write_notify_enabled(self.port, checked)
-            if refused:
-                self._notify_action.setChecked(not checked)
-                self._show_refusal()
-            elif saved:
+            if write_notify_enabled(self.port, checked):
                 if checked:
                     claimed = self.manager._start_notify_locked()
                 else:
@@ -620,15 +613,6 @@ class TrayIcon(QSystemTrayIcon):
 
         def check_module_status() -> None:
             unexpected_exits = self.manager.get_unexpected_stops()
-            # A refusal found while polling an adopted server marks the server
-            # not started, so it never appears in unexpected_exits (and the menu
-            # poll may detect it first). Announce it once from here.
-            refused_port = self.manager.foreign_server_port
-            if (
-                refused_port is not None
-                and getattr(self, "_announced_refusal_port", None) != refused_port
-            ):
-                self._show_refusal()
             for module in unexpected_exits:
                 if module.exited_cleanly():
                     # A clean exit (code 0) is intentional, not a crash — e.g.

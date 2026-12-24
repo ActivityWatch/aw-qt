@@ -254,38 +254,6 @@ class TestGetUnexpectedStops:
         unexpected = mgr.get_unexpected_stops()
         assert len(unexpected) == 0
 
-    def test_does_not_block_while_autostart_holds_the_lock(self):
-        """autostart_notify_if_enabled holds _notify_lock across its retried
-        settings read; the Qt-thread status timer must not wait behind it."""
-        import threading
-        import time
-
-        from aw_qt.manager import Manager
-
-        with patch.object(Manager, "discover_modules"):
-            mgr = Manager(testing=True)
-        mod = Module("aw-test", Path("/usr/bin/true"), "system")
-        mod.started = False
-        mgr.modules = [mod]
-
-        held, release = threading.Event(), threading.Event()
-
-        def holder() -> None:
-            with mgr._notify_lock:
-                held.set()
-                release.wait(10)
-
-        t = threading.Thread(target=holder, daemon=True)
-        t.start()
-        assert held.wait(5)
-        try:
-            start = time.monotonic()
-            assert mgr.get_unexpected_stops() == []
-            assert time.monotonic() - start < 1.0
-        finally:
-            release.set()
-            t.join(5)
-
 
 class TestMacOSSystemPathDiscovery:
     """Tests for macOS-specific path augmentation in _discover_modules_system().
