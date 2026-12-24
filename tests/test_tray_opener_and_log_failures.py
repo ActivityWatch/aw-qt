@@ -144,14 +144,21 @@ def test_webbrowser_fallback_does_not_log_dashboard_token(monkeypatch, caplog, o
 
 
 @pytest.mark.parametrize("action", ["dashboard", "api", "support", "quit"])
-def test_tray_actions_work_after_the_terminal_was_closed(monkeypatch, action):
+def test_tray_actions_work_after_the_terminal_was_closed(monkeypatch, caplog, action):
     # aw-qt outlives the terminal it was started from. Every write to that
     # terminal then fails with EIO, which must not stop the action itself.
+    failed_writes = []
+
     class ClosedTerminal:
-        def write(self, *args):
+        def write(self, text):
+            failed_writes.append(text)
             raise OSError(5, "Input/output error")
 
-        flush = write
+        def flush(self):
+            raise OSError(5, "Input/output error")
+
+    # Without this the messages are dropped before they reach the dead terminal.
+    caplog.set_level(logging.INFO, logger=trayicon.logger.name)
 
     done = []
     monkeypatch.setattr(trayicon, "open_url", done.append)
@@ -172,6 +179,7 @@ def test_tray_actions_work_after_the_terminal_was_closed(monkeypatch, action):
     finally:
         trayicon.logger.removeHandler(handler)
 
+    assert failed_writes
     assert len(done) == 1
     if action == "quit":
         manager.stop_all.assert_called_once_with()
