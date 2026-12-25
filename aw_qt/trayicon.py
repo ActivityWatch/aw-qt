@@ -45,6 +45,9 @@ NOTIFY_ACTION_TEXT = "Enable notifications"
 NOTIFY_WAITING_TEXT = "Enable notifications (waiting for aw-server…)"
 # How often to re-read the setting while the server is not answering yet.
 NOTIFY_RETRY_MS = 1000
+# The background reads never block the menu, so they can wait for a busy server.
+# Windows also needs about 2 s to report a refused connection.
+SETTINGS_READ_TIMEOUT_MS = 5000
 
 
 _BUNDLED_QT_ENV_KEYS = (
@@ -299,9 +302,6 @@ class TrayIcon(QSystemTrayIcon):
         self._support_reply: Optional[QNetworkReply] = None
         self._notify_reply: Optional[QNetworkReply] = None
         self._notify_generation = 0
-        # Set once any read gets an HTTP reply or the startup read parses a value;
-        # until then a timeout is indistinguishable from a slow refusal.
-        self._notify_server_answered = False
         # Re-reads the setting until the server answers (it can take tens of
         # seconds to start on a large database), so the item becomes usable
         # without reopening the menu.
@@ -392,7 +392,7 @@ class TrayIcon(QSystemTrayIcon):
         request = QNetworkRequest(
             QtCore.QUrl(f"{self._settings_url}/{NOTIFY_SETTINGS_KEY}")
         )
-        request.setTransferTimeout(500)
+        request.setTransferTimeout(SETTINGS_READ_TIMEOUT_MS)
         reply = self._support_network.get(request)
         if reply is None:
             return
@@ -401,7 +401,7 @@ class TrayIcon(QSystemTrayIcon):
         deadline = QtCore.QTimer(reply)
         deadline.setSingleShot(True)
         deadline.timeout.connect(reply.abort)
-        deadline.start(500)
+        deadline.start(SETTINGS_READ_TIMEOUT_MS)
 
         def finished() -> None:
             deadline.stop()
@@ -416,21 +416,11 @@ class TrayIcon(QSystemTrayIcon):
                     pass
             elif error == QNetworkReply.NetworkError.ContentNotFoundError:
                 enabled = False  # Key not created yet: notifications are off.
-            # A refused connection means aw-server is still starting (it loads its
-            # database before binding the port). So does a timeout before the
-            # server has ever answered: Windows reports a refused loopback
-            # connect only after ~2 s, past our 500 ms cutoff. Once it has
-            # answered, a timeout or error reply comes from a running (if slow)
-            # server, so the item stays usable with the last value.
-            if (
-                error == QNetworkReply.NetworkError.NoError
-                or reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
-                is not None
-            ):
-                self._notify_server_answered = True
+            # aw-server loads its database before it opens the port, so a refused
+            # connection means it is still starting. Any other failure comes from
+            # a running (if slow) server: keep the item usable.
             self._set_notify_available(
-                self._notify_server_answered
-                and error != QNetworkReply.NetworkError.ConnectionRefusedError
+                error != QNetworkReply.NetworkError.ConnectionRefusedError
             )
             # A toggle while the read was in flight wins over the older answer.
             if (
@@ -468,7 +458,7 @@ class TrayIcon(QSystemTrayIcon):
         request = QNetworkRequest(
             QtCore.QUrl(f"{self._settings_url}/{SUPPORTER_SETTINGS_KEY}")
         )
-        request.setTransferTimeout(500)
+        request.setTransferTimeout(SETTINGS_READ_TIMEOUT_MS)
         reply = self._support_network.get(request)
         if reply is None:
             self._support_action.setVisible(True)
@@ -478,7 +468,7 @@ class TrayIcon(QSystemTrayIcon):
         deadline = QtCore.QTimer(reply)
         deadline.setSingleShot(True)
         deadline.timeout.connect(reply.abort)
-        deadline.start(500)
+        deadline.start(SETTINGS_READ_TIMEOUT_MS)
 
         def finished() -> None:
             deadline.stop()
@@ -632,8 +622,6 @@ class TrayIcon(QSystemTrayIcon):
             self._notify_action.setCheckable(True)
             enabled = read_notify_enabled_or_none(self.port, timeout=0.5)
             self._notify_action.setChecked(enabled is True)
-            if enabled is not None:
-                self._notify_server_answered = True
             self._set_notify_available(enabled is not None)
             # The flag can also be changed from the web UI, re-read it on open
             menu.aboutToShow.connect(self._refresh_notify_action)

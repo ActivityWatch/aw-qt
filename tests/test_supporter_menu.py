@@ -56,7 +56,7 @@ def server():
 
 
 def spin_until(app, predicate):
-    deadline = QtCore.QDeadlineTimer(3000)
+    deadline = QtCore.QDeadlineTimer(10000)
     while not predicate() and not deadline.hasExpired():
         app.processEvents()
         threading.Event().wait(0.001)
@@ -131,13 +131,15 @@ def test_malformed_response_fails_open(app, server, tray, raw):
     assert tray._support_action.isVisible()
 
 
-def test_timeout_fails_open_and_allows_retry(app, server, tray):
+def test_timeout_fails_open_and_allows_retry(app, server, tray, monkeypatch):
+    monkeypatch.setattr("aw_qt.trayicon.SETTINGS_READ_TIMEOUT_MS", 300)
     tray._support_action.setVisible(False)
     tray._refresh_support_action()
     spin_until(app, lambda: tray._support_reply is None)
     assert server[2].is_set()
     assert not server[3].is_set()
     assert tray._support_action.isVisible()
+    monkeypatch.undo()  # The next read may take its time again.
     server[3].set()
     tray._refresh_support_action()
     spin_until(app, lambda: tray._support_reply is None)
@@ -200,9 +202,12 @@ def test_notify_item_follows_server_and_keeps_last_on_error(
     assert not notify_tray._notify_retry.isActive()
 
 
-def test_notify_read_does_not_block_and_timeout_keeps_last(app, server, notify_tray):
-    notify_tray._notify_server_answered = True  # it has answered before
+def test_notify_read_does_not_block_and_timeout_keeps_last(
+    app, server, notify_tray, monkeypatch
+):
+    monkeypatch.setattr("aw_qt.trayicon.SETTINGS_READ_TIMEOUT_MS", 300)
     notify_tray._notify_action.setChecked(True)
+    notify_tray._set_notify_available(False)  # Even right after the start.
     started = time.monotonic()
     notify_tray._refresh_notify_action()
     assert time.monotonic() - started < 0.25
@@ -218,16 +223,20 @@ def test_notify_read_does_not_block_and_timeout_keeps_last(app, server, notify_t
     assert not notify_tray._notify_retry.isActive()
 
 
-def test_notify_timeout_before_any_answer_still_means_starting(
-    app, server, notify_tray
-):
-    """A slow refusal (Windows reports it after ~2 s) times out at 500 ms."""
-    assert not notify_tray._notify_server_answered
+def test_reads_wait_for_a_busy_server(app, server, tray, notify_tray):
+    """An answer after 0.8 s still counts; the limit used to be 0.5 s."""
+    server[1]["body"] = True
+    threading.Timer(0.8, server[3].set).start()
+    tray._refresh_support_action()
+    spin_until(app, lambda: tray._support_reply is None)
+    assert not tray._support_action.isVisible()
+
+    server[3].clear()
+    server[1]["body"] = {"enabled": True}
+    threading.Timer(0.8, server[3].set).start()
     notify_tray._refresh_notify_action()
     spin_until(app, lambda: notify_tray._notify_reply is None)
-    assert not server[3].is_set()  # no reply came: a pure timeout
-    assert not notify_tray._notify_action.isEnabled()
-    assert notify_tray._notify_retry.isActive()
+    assert notify_tray._notify_action.isChecked()
 
 
 @pytest.mark.parametrize("write_succeeded", [True, False])
