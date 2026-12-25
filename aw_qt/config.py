@@ -1,5 +1,6 @@
 import logging
 import os
+import sys
 import tempfile
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -53,6 +54,37 @@ def child_environment() -> Dict[str, str]:
     """
     with _spawn_env_lock:
         return dict(os.environ)
+
+
+_LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def bypass_proxy_for_local_server(env: Dict[str, str]) -> None:
+    """Let a module reach the server on this computer although a proxy is set.
+
+    With ``http_proxy`` set, many HTTP libraries send requests for 127.0.0.1 to
+    the proxy too, which can't answer them, so the module records nothing.
+    Servers elsewhere are still reached through the proxy.
+    """
+    names = {name.lower() for name, value in env.items() if value}
+    # Without a proxy variable, leave the environment alone: on Windows and macOS,
+    # NO_PROXY alone makes Python ignore the proxy from the system settings.
+    if not names & {"http_proxy", "https_proxy", "all_proxy"}:
+        return
+    # Programs differ in which spelling they read first, so keep both the same.
+    # Windows doesn't tell them apart.
+    spellings = ("NO_PROXY",) if sys.platform == "win32" else ("NO_PROXY", "no_proxy")
+    current = [
+        host.strip()
+        for name in spellings
+        for host in env.get(name, "").split(",")
+        if host.strip()
+    ]
+    if "*" in current:
+        return
+    value = ",".join(dict.fromkeys([*current, *_LOCAL_HOSTS]))
+    for name in spellings:
+        env[name] = value
 
 
 @contextmanager
