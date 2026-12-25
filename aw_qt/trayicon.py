@@ -753,7 +753,9 @@ def _handle_qt_message(
     """
     logger.log(_QT_LOG_LEVELS.get(msg_type, logging.ERROR), "Qt: %s", message)
     if msg_type == QtCore.QtMsgType.QtFatalMsg or (
-        message and "Did the X11 server die?" in message
+        # "The X11 connection broke (error 1). Did the X11 server die?" or
+        # "The X11 connection broke: I/O error (code 1)", whichever part sees it first
+        message and "The X11 connection broke" in message
     ):
         try:
             # The session often sends SIGTERM at the same moment. exit() would then

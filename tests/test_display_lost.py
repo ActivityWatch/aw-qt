@@ -16,8 +16,10 @@ from PyQt6 import QtCore
 from aw_qt import trayicon
 from aw_qt.manager import Manager, Module
 
-# What Qt's xcb plugin logs right before it calls exit(1).
+# What Qt logs right before it calls exit(1): the first when its own event loop
+# notices that the X server is gone, the second when Xlib does.
 X_SERVER_GONE = "The X11 connection broke (error 1). Did the X11 server die?"
+X_SERVER_GONE_XLIB = "The X11 connection broke: I/O error (code 1)"
 
 
 @pytest.fixture
@@ -57,8 +59,9 @@ def qt_messages(manager):
         signal.signal(sig, handler)
 
 
-def test_modules_are_stopped_when_the_x_server_is_gone(manager, qt_messages):
-    QtCore.qWarning(X_SERVER_GONE.encode())
+@pytest.mark.parametrize("message", [X_SERVER_GONE, X_SERVER_GONE_XLIB])
+def test_modules_are_stopped_when_the_x_server_is_gone(manager, qt_messages, message):
+    QtCore.qWarning(message.encode())
     assert not manager.modules[0].is_alive()
 
 
