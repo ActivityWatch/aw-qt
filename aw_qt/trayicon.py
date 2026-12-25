@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import webbrowser
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
@@ -34,7 +35,7 @@ from .manager import (
     SUPPORTER_SETTINGS_KEY,
     Manager,
     Module,
-    read_notify_enabled_or_none,
+    _read_notify_enabled_or_raise,
     write_notify_enabled,
 )
 from .profile import DEFAULT_PROFILE, TESTING_PROFILE
@@ -620,9 +621,19 @@ class TrayIcon(QSystemTrayIcon):
                 NOTIFY_ACTION_TEXT, self._on_notify_toggled
             )
             self._notify_action.setCheckable(True)
-            enabled = read_notify_enabled_or_none(self.port, timeout=0.5)
-            self._notify_action.setChecked(enabled is True)
-            self._set_notify_available(enabled is not None)
+            available = True
+            enabled = False
+            try:
+                enabled = _read_notify_enabled_or_raise(self.port, timeout=0.5)
+            except urllib.error.URLError as e:
+                if isinstance(e.reason, ConnectionRefusedError):
+                    available = False
+            except ConnectionRefusedError:
+                available = False
+            except (OSError, ValueError):
+                pass
+            self._notify_action.setChecked(enabled)
+            self._set_notify_available(available)
             # The flag can also be changed from the web UI, re-read it on open
             menu.aboutToShow.connect(self._refresh_notify_action)
 

@@ -336,6 +336,8 @@ def test_notify_item_waits_for_a_server_that_starts_late(app):
 
 
 def test_build_rootmenu_disables_notify_item_until_server_answers(tray):
+    import urllib.error
+
     from aw_qt.trayicon import NOTIFY_WAITING_TEXT
 
     notify = MagicMock()
@@ -343,9 +345,30 @@ def test_build_rootmenu_disables_notify_item_until_server_answers(tray):
     tray.manager.modules = [notify]
     with patch.object(tray, "_build_modulemenu"), patch(
         "aw_qt.trayicon.autostart.is_supported", return_value=False
-    ), patch("aw_qt.trayicon.read_notify_enabled_or_none", return_value=None):
+    ), patch(
+        "aw_qt.trayicon._read_notify_enabled_or_raise",
+        side_effect=urllib.error.URLError(ConnectionRefusedError()),
+    ):
         tray._build_rootmenu()
     assert not tray._notify_action.isEnabled()
     assert tray._notify_action.text() == NOTIFY_WAITING_TEXT
     assert tray._notify_retry.isActive()
     tray._notify_retry.stop()
+
+
+def test_build_rootmenu_keeps_notify_item_available_on_timeout(tray):
+    from aw_qt.trayicon import NOTIFY_ACTION_TEXT
+
+    notify = MagicMock()
+    notify.name = "aw-notify"
+    tray.manager.modules = [notify]
+    with patch.object(tray, "_build_modulemenu"), patch(
+        "aw_qt.trayicon.autostart.is_supported", return_value=False
+    ), patch(
+        "aw_qt.trayicon._read_notify_enabled_or_raise",
+        side_effect=TimeoutError("timed out"),
+    ):
+        tray._build_rootmenu()
+    assert tray._notify_action.isEnabled()
+    assert tray._notify_action.text() == NOTIFY_ACTION_TEXT
+    assert not tray._notify_retry.isActive()
