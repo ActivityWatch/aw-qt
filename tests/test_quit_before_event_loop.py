@@ -67,9 +67,11 @@ CHILD = textwrap.dedent(
             # After run()'s last check, before the event loop runs.
             send("pre-dialog")
         real_message(*args)
-        if phase == "dialog":
+        box = args[1].findChild(trayicon.QMessageBox)
+        print(box.text(), [b.text() for b in box.buttons()], flush=True)
+        if phase in ("dialog", "refused"):
             # Signal only once the event loop is running.
-            threading.Timer(0.5, send, ("dialog",)).start()
+            threading.Timer(0.5, send, (phase,)).start()
         elif phase in ("OK", "close", "Open Dashboard", "Quit"):
             singleShot(200, lambda: click(phase))
 
@@ -81,6 +83,7 @@ CHILD = textwrap.dedent(
         stopped = 0
         checked = 0
         modules = modules_bundled = modules_system = []
+        foreign_server_port = 5600 if phase == "refused" else None
 
         def stop_all(self):
             Manager.stopped += 1
@@ -150,6 +153,19 @@ def test_quit_in_the_no_tray_message_stops_the_modules():
         pytest.fail(f"aw-qt went on running after Quit: {e.stdout!r}")
     else:
         assert "code=0 stopped=1 sent_in=None after_click=1" in out.stdout, out
+
+
+def test_no_tray_message_does_not_claim_to_record_after_a_refusal():
+    # The server on the port is another user's: nothing records, and its
+    # dashboard is not ours to open.
+    try:
+        out = run_child("SIGTERM", "refused")
+    except subprocess.TimeoutExpired as e:
+        pytest.fail(f"aw-qt ignored SIGTERM: {e.stdout!r}")
+    else:
+        assert "ActivityWatch is not recording." in out.stdout, out
+        assert "Open Dashboard" not in out.stdout, out
+        assert "code=0 stopped=1 sent_in=refused" in out.stdout, out
 
 
 def test_signal_just_before_the_no_tray_dialog_exits():
