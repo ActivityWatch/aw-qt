@@ -14,7 +14,7 @@ aw-qt = "aw_qt:main"
 
 [tool.poetry.dependencies]
 python = ">=3.9,<3.14"  # PyInstaller needs <3.14; PyQt6 >=6.8 needs >=3.9
-aw-core = "^0.5.18"
+aw-core = ">=0.5.18,<0.7"
 
 pyobjc-framework-Cocoa = { version = "*", platform = "darwin" }
 click = "*"
@@ -39,6 +39,7 @@ PyQt6-Qt6 = [
 ]
 
 [tool.poetry.dev-dependencies]
+pytest = "^8.3.5"
 mypy = "*"
 PyQt6-stubs = { git = "https://github.com/TilmanK/PyQt6-stubs", rev = "main" }
 flake8 = "*"

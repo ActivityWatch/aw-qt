@@ -2,7 +2,9 @@
 
 import json
 import os
+import signal
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -40,7 +42,7 @@ class TestModuleToggle:
         mock_proc.returncode = None  # None means still running
 
         # After terminate+wait, process should report as dead
-        def fake_wait():
+        def fake_wait(timeout=None):
             mock_proc.returncode = -15  # SIGTERM
 
         mock_proc.wait.side_effect = fake_wait
@@ -92,6 +94,36 @@ class TestModuleServerProbe:
             patch("aw_qt.config._read_server_rust_port", return_value=6601),
         ):
             assert mod._get_server_port(testing=False) == 6601
+
+    def test_aw_server_uses_python_server_host(self):
+        mod = Module("aw-server", Path("/usr/bin/aw-server"), "system")
+
+        with (
+            patch("aw_qt.config._read_aw_server_host", return_value="::1"),
+            patch("aw_qt.config._read_server_rust_host", return_value="127.0.0.2"),
+        ):
+            assert mod._get_server_host(testing=False) == "::1"
+
+    def test_server_host_defaults(self):
+        aw = Module("aw-server", Path("/usr/bin/aw-server"), "system")
+        rust = Module("aw-server-rust", Path("/usr/bin/aw-server-rust"), "system")
+
+        assert aw._get_server_host(testing=True) == "localhost"
+        assert rust._get_server_host(testing=True) == "127.0.0.1"
+
+    def test_server_address_combines_host_and_port(self):
+        mod = Module("aw-server", Path("/usr/bin/aw-server"), "system")
+
+        with (
+            patch.object(mod, "_get_server_port", return_value=5600),
+            patch.object(mod, "_get_server_host", return_value="::1"),
+        ):
+            assert mod.get_server_address(testing=False) == ("::1", 5600)
+
+    def test_non_server_module_has_no_server_address(self):
+        mod = Module("aw-watcher-afk", Path("/usr/bin/aw-watcher-afk"), "system")
+
+        assert mod.get_server_address(testing=False) is None
 
     def test_probe_external_server_closes_response(self):
         mod = Module("aw-server", Path("/usr/bin/aw-server"), "system")
@@ -219,6 +251,64 @@ class TestModuleIsAlive:
         assert mod._external_server_probe_cache_at == 0.0
         assert mod._last_process is None
         assert mod._process is mock_proc
+
+
+class TestModuleStop:
+    """Module.stop() kills a module that doesn't exit after terminate()."""
+
+    def test_kills_module_that_outlives_the_timeout(self, module):
+        mock_proc = MagicMock(spec=subprocess.Popen)
+        mock_proc.returncode = None
+
+        def fake_wait(timeout=None):
+            if not mock_proc.kill.called:
+                raise subprocess.TimeoutExpired("aw-test-module", timeout)
+            mock_proc.returncode = -9
+
+        mock_proc.wait.side_effect = fake_wait
+        module._process = mock_proc
+        module.started = True
+
+        module.stop()
+
+        mock_proc.terminate.assert_called_once_with()
+        mock_proc.wait.assert_any_call(timeout=manager_module.MODULE_STOP_TIMEOUT)
+        mock_proc.kill.assert_called_once_with()
+        assert not module.started
+        assert module._process is None
+
+    @pytest.mark.skipif(
+        os.name == "nt", reason="terminate() is already a hard kill on Windows"
+    )
+    def test_stops_a_child_that_ignores_sigterm(self, module, monkeypatch):
+        monkeypatch.setattr(manager_module, "MODULE_STOP_TIMEOUT", 0.5)
+        ignore_sigterm = (
+            "import signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "print('ready', flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", ignore_sigterm],
+            stdout=subprocess.PIPE,
+            universal_newlines=True,
+        )
+        try:
+            assert proc.stdout is not None
+            assert proc.stdout.readline() == "ready\n"
+            module._process = proc
+            module.started = True
+
+            module.stop()
+
+            assert proc.returncode == -signal.SIGKILL
+            assert not module.started
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            if proc.stdout is not None:
+                proc.stdout.close()
 
 
 class TestGetUnexpectedStops:

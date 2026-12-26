@@ -1,5 +1,6 @@
 """Exercise the tray's scheduled crash-detection callback without a Qt event loop."""
 
+import errno
 import subprocess
 import time
 from contextlib import ExitStack
@@ -120,6 +121,150 @@ def test_status_check_only_restarts_crashes(returncode):
         # The cleared process must not be handled again on the next poll.
         check_status()
         assert module.start.call_count == (0 if returncode == 0 else 1)
+
+
+def test_server_module_with_unavailable_port_shows_dialog():
+    module, _ = make_module("aw-server", 1)
+    manager = make_manager(module)
+    tray = make_tray(module, manager)
+    err = OSError(errno.EADDRINUSE, "in use")
+
+    with ExitStack() as stack:
+        single_shot = enter_tray_patches(stack, module)
+        stack.enter_context(
+            patch.object(
+                module, "get_server_address", return_value=("127.0.0.1", 5600)
+            )
+        )
+        stack.enter_context(
+            patch.object(module, "_probe_external_server", return_value=False)
+        )
+        bind = stack.enter_context(
+            patch("aw_qt.trayicon.bind_error", return_value=err)
+        )
+        box = stack.enter_context(patch("aw_qt.trayicon.QMessageBox"))
+        stack.enter_context(patch("aw_qt.trayicon.QPushButton"))
+        TrayIcon._build_rootmenu(tray)
+        scheduled_status_callback(single_shot)()
+
+        bind.assert_called_once_with(5600, host="127.0.0.1")
+        module.start.assert_not_called()
+        module.stop.assert_called_once_with()
+        box.return_value.show.assert_called_once()
+        tray.showMessage.assert_not_called()
+        assert tray._restart_timestamps == {}
+
+
+def test_unavailable_port_dialog_failure_still_clears_the_crash():
+    """The dialog must not take the poll down, nor come back every five seconds."""
+    module, _ = make_module("aw-server", 1)
+    manager = make_manager(module)
+    tray = make_tray(module, manager, timestamps={module: [time.monotonic()]})
+
+    with ExitStack() as stack:
+        single_shot = enter_tray_patches(stack, module)
+        stack.enter_context(
+            patch.object(module, "get_server_address", return_value=("127.0.0.1", 5600))
+        )
+        stack.enter_context(
+            patch.object(module, "_probe_external_server", return_value=False)
+        )
+        stack.enter_context(
+            patch("aw_qt.trayicon.bind_error", return_value=OSError("in use"))
+        )
+        stack.enter_context(
+            patch("aw_qt.trayicon.QMessageBox", side_effect=RuntimeError("no dialog"))
+        )
+        TrayIcon._build_rootmenu(tray)
+        check_status = scheduled_status_callback(single_shot)
+        check_status()
+
+        module.stop.assert_called_once_with()
+        module.start.assert_not_called()
+        assert tray._restart_timestamps == {}
+        single_shot.assert_called_with(5000, check_status)
+
+
+def test_unavailable_port_dialog_restart_reports_a_failed_launch():
+    """An error in the dialog's Restart would leave a Qt slot and end the app."""
+    module, _ = make_module("aw-server", 1)
+    manager = make_manager(module)
+    tray = make_tray(module, manager)
+
+    with ExitStack() as stack:
+        single_shot = enter_tray_patches(stack, module)
+        stack.enter_context(
+            patch.object(module, "get_server_address", return_value=("127.0.0.1", 5600))
+        )
+        stack.enter_context(
+            patch.object(module, "_probe_external_server", return_value=False)
+        )
+        stack.enter_context(
+            patch("aw_qt.trayicon.bind_error", return_value=OSError("in use"))
+        )
+        # A log that cannot be read must not cost the user the dialog either.
+        stack.enter_context(
+            patch.object(module, "read_log", side_effect=OSError("no log"))
+        )
+        box = stack.enter_context(patch("aw_qt.trayicon.QMessageBox"))
+        button = stack.enter_context(patch("aw_qt.trayicon.QPushButton"))
+        stack.enter_context(
+            patch.object(manager, "restart", side_effect=FileNotFoundError("gone"))
+        )
+        TrayIcon._build_rootmenu(tray)
+        scheduled_status_callback(single_shot)()
+        box.return_value.show.assert_called_once()
+
+        button.return_value.clicked.connect.call_args.args[0]()
+
+        manager.restart.assert_called_once_with(module)
+        assert "gone" in box.return_value.setText.call_args.args[0]
+
+
+def test_server_module_with_available_port_auto_restarts():
+    module, _ = make_module("aw-server", 1)
+    manager = make_manager(module)
+    tray = make_tray(module, manager)
+
+    with ExitStack() as stack:
+        single_shot = enter_tray_patches(stack, module)
+        stack.enter_context(
+            patch.object(
+                module, "get_server_address", return_value=("127.0.0.1", 5600)
+            )
+        )
+        stack.enter_context(
+            patch.object(module, "_probe_external_server", return_value=False)
+        )
+        stack.enter_context(patch("aw_qt.trayicon.bind_error", return_value=None))
+        TrayIcon._build_rootmenu(tray)
+        scheduled_status_callback(single_shot)()
+
+        module.start.assert_called_once_with(True, launch_guard=ANY)
+        tray.showMessage.assert_called_once()
+        assert tray._recent_restart_count(module) == 1
+
+
+def test_port_held_by_a_running_activitywatch_server_is_adopted_again():
+    module, _ = make_module("aw-server", None)
+    module._process = None  # adopted: aw-qt never started it
+    manager = make_manager(module)
+    tray = make_tray(module, manager)
+
+    with ExitStack() as stack:
+        single_shot = enter_tray_patches(stack, module)
+        # Too busy for the periodic check, but it answers when asked again.
+        stack.enter_context(
+            patch.object(module, "_probe_external_server", return_value=True)
+        )
+        bind = stack.enter_context(patch("aw_qt.trayicon.bind_error"))
+        box = stack.enter_context(patch("aw_qt.trayicon.QMessageBox"))
+        TrayIcon._build_rootmenu(tray)
+        scheduled_status_callback(single_shot)()
+
+        bind.assert_not_called()
+        box.return_value.show.assert_not_called()
+        module.start.assert_called_once_with(True, launch_guard=ANY)
 
 
 def test_clean_exit_resets_restart_history():

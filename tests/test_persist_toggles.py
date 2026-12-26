@@ -307,7 +307,9 @@ class TestTrayClick:
     def _process():
         process = MagicMock()
         process.returncode = None
-        process.wait.side_effect = lambda: setattr(process, "returncode", 0)
+        process.wait.side_effect = lambda timeout=None: setattr(
+            process, "returncode", 0
+        )
         return process
 
     def _tray(self, persist_toggles: bool, modules=()):

@@ -284,7 +284,7 @@ def test_running_child_does_not_authorize_changed_address(initial, changed):
         assert open_dashboard(modules=[module]) == "http://localhost:5601"
         module.clear_exited_process()  # A live child must retain its endpoint.
         assert open_dashboard(modules=[module]) == "http://localhost:5601"
-        spawned.return_value.wait.side_effect = lambda: setattr(
+        spawned.return_value.wait.side_effect = lambda timeout=None: setattr(
             spawned.return_value, "returncode", 0
         )
         module.stop()
