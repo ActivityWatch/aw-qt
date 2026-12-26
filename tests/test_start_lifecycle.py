@@ -55,7 +55,7 @@ def test_shutdown_waits_for_process_publication():
     stopped = threading.Event()
     process = MagicMock()
     process.returncode = None
-    process.wait.side_effect = lambda: setattr(process, "returncode", 0)
+    process.wait.side_effect = lambda timeout=None: setattr(process, "returncode", 0)
 
     def popen(*args, **kwargs):
         entered.set()  # OS child exists, but Popen has not returned its handle.
@@ -138,7 +138,7 @@ def test_reentrant_shutdown_during_popen_stops_published_child():
     manager, module = make_manager("aw-sync")
     process = MagicMock()
     process.returncode = None
-    process.wait.side_effect = lambda: setattr(process, "returncode", 0)
+    process.wait.side_effect = lambda timeout=None: setattr(process, "returncode", 0)
 
     def popen(*args, **kwargs):
         # A main-thread signal handler reenters the RLock during Popen.

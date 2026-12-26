@@ -19,7 +19,7 @@ import aw_core
 import aw_core.dirs
 import platformdirs
 
-from .config import child_environment
+from .config import SERVER_MODULES, child_environment
 from .wayland import WAYLAND_WATCHER  # noqa: F401 - retained for existing imports
 from .wayland import (
     WAYLAND_WATCHERS,
@@ -61,6 +61,10 @@ SUPPORTER_SETTINGS_KEY = "supporter"
 # if it starts before aw-server listens, so at login it is started only once
 # the server answers (or after the wait times out).
 SERVER_DEPENDENT_MODULES = {"aw-sync"}
+
+# How long Module.stop() waits for a module to exit after terminate() before it
+# kills it. Long enough for a server to finish writing to its database.
+MODULE_STOP_TIMEOUT = 10.0
 
 
 def _select_wayland_watcher(available_names: Set[str]) -> Optional[str]:
@@ -424,6 +428,67 @@ class _DashboardInfoSocket:
         return io.BufferedReader(_DashboardInfoReader(self.sock, self.deadline))
 
 
+def _server_data_roots(appname: str) -> Set[Path]:
+    """Every per-user data root an aw-server could use for ``appname``.
+
+    aw-core (Python aw-server) uses platformdirs with the default app author;
+    aw-server-rust uses ``%LOCALAPPDATA%\\<appname>`` on Windows, and v0.14.0
+    misplaced it under roaming ``%APPDATA%``. On Linux/macOS these coincide.
+    """
+    return {
+        Path(platformdirs.user_data_dir(appname)),
+        Path(platformdirs.user_data_dir(appname, appauthor=False)),
+        Path(platformdirs.user_data_dir(appname, appauthor=False, roaming=True)),
+    }
+
+
+def _local_server_device_ids(profile: str) -> Set[str]:
+    """``device_id``s of this user's own server datastores for ``profile``.
+
+    Read-only: unlike aw_core.dirs.get_data_dir() this never creates
+    directories, so probing does not leave empty datastores behind.
+    """
+    from .config import _with_profile_env
+
+    with _with_profile_env(profile):
+        appname = aw_core.dirs._get_appname()
+    ids: Set[str] = set()
+    for root in _server_data_roots(appname):
+        for server in SERVER_MODULES:
+            try:
+                device_id = (root / server / "device_id").read_text().strip()
+            except (OSError, UnicodeDecodeError):
+                continue
+            if device_id:
+                ids.add(device_id)
+    return ids
+
+
+def _own_device_ids(testing: bool) -> Set[str]:
+    from .config import _spawn_env_lock
+    from .profile import profile_from_env
+
+    with _spawn_env_lock:
+        return _local_server_device_ids(profile_from_env(testing))
+
+
+def _listener_device_id(port: int, timeout: float = 5.0) -> Optional[str]:
+    """The ``device_id`` the server on ``port`` reports, or None if it can't be read.
+
+    Patient: an unreadable id refuses the server until aw-qt restarts, so a busy
+    server of our own must get time to answer.
+    """
+    try:
+        with urllib.request.urlopen(
+            f"http://localhost:{port}/api/0/info", timeout=timeout
+        ) as response:
+            info = json.loads(response.read(DASHBOARD_INFO_MAX_BYTES + 1))
+    except (OSError, ValueError, RecursionError, http.client.HTTPException):
+        return None
+    device_id = info.get("device_id") if isinstance(info, dict) else None
+    return (device_id.strip() or None) if isinstance(device_id, str) else None
+
+
 class Module:
     def __init__(self, name: str, path: Path, type: str) -> None:
         self.name = name
@@ -445,6 +510,9 @@ class Module:
         self._external_server_port: Optional[int] = None
         self._external_server_probe_cache: Optional[bool] = None
         self._external_server_probe_cache_at: float = 0.0
+        # Port refused as foreign or unverifiable. Never cleared: the refusal
+        # lasts until aw-qt restarts.
+        self.foreign_server_port: Optional[int] = None
 
     def __hash__(self) -> int:
         return hash((self.name, self.path))
@@ -454,6 +522,11 @@ class Module:
 
     def __repr__(self) -> str:
         return f"<Module {self.name} at {self.path}>"
+
+    @property
+    def adopted_external_server(self) -> bool:
+        """True if this module is reusing an already-running server instead of its own."""
+        return self._external_server
 
     def _get_server_port(self, testing: bool) -> Optional[int]:
         if self.name not in ("aw-server", "aw-server-rust"):
@@ -468,6 +541,27 @@ class Module:
             if self.name == "aw-server":
                 return _read_aw_server_port(profile) or default_port
             return _read_server_rust_port(profile) or default_port
+
+    def _get_server_host(self, testing: bool) -> Optional[str]:
+        if self.name not in ("aw-server", "aw-server-rust"):
+            return None
+
+        from .config import _read_aw_server_host, _read_server_rust_host, _spawn_env_lock
+        from .profile import profile_from_env
+
+        with _spawn_env_lock:
+            profile = profile_from_env(testing)
+            if self.name == "aw-server":
+                return _read_aw_server_host(profile) or "localhost"
+            return _read_server_rust_host(profile) or "127.0.0.1"
+
+    def get_server_address(self, testing: bool) -> Optional[Tuple[str, int]]:
+        """The configured (host, port) for server modules, None otherwise."""
+        port = self._get_server_port(testing)
+        host = self._get_server_host(testing)
+        if port is None or host is None:
+            return None
+        return host, port
 
     def _probe_external_server(self, testing: bool, timeout: float = 0.2) -> bool:
         # Reprobe an adopted endpoint without config/environment lookup: callers
@@ -484,6 +578,24 @@ class Module:
                 return True
         except (urllib.error.URLError, OSError):
             return False
+
+    def _refusal_reason(self, port: int, testing: bool) -> Optional[str]:
+        """Why the server already running on ``port`` must not be used, if so.
+
+        A listener that reports no readable ``device_id`` proves nothing, so it
+        is refused too. Without a local datastore (first run, or a server with
+        its data elsewhere) there is nothing to compare.
+        """
+        local_ids = _own_device_ids(testing)
+        if not local_ids:
+            return None
+        listener_id = _listener_device_id(port)
+        if listener_id in local_ids:
+            return None
+        return (
+            f"it serves another datastore (device_id {listener_id}, this user's "
+            f"is {', '.join(sorted(local_ids))}), possibly another user's"
+        )
 
     def _probe_external_server_cached(self, testing: bool, max_age: float = 1.0) -> bool:
         now = monotonic()
@@ -578,6 +690,20 @@ class Module:
         # when aw-server is managed externally (e.g. via systemd or Docker).
         if self._probe_external_server(testing, timeout=1.0):
             port = self._external_server_port
+            # Adopting another datastore's server would send this user's watcher
+            # data into it (ActivityWatch/activitywatch#75).
+            reason = self._refusal_reason(port, testing) if port is not None else None
+            if reason:
+                with launch_guard() if launch_guard else nullcontext(True) as allowed:
+                    if allowed:
+                        logger.error(
+                            f"{self.name}: not using the server on port {port}: "
+                            f"{reason}. Dependent modules stay stopped until "
+                            "aw-qt restarts."
+                        )
+                        self.foreign_server_port = port
+                        self.dashboard_endpoint = None
+                return
             logger.info(
                 f"{self.name}: server already running on port {port}, "
                 "using existing instance instead of starting a new one"
@@ -654,8 +780,10 @@ class Module:
     def stop(self) -> None:
         """
         Stops a module, and waits until it terminates.
+
+        A module that hasn't exited ``MODULE_STOP_TIMEOUT`` seconds after
+        terminate() is killed, so one that ignores SIGTERM can't hang shutdown.
         """
-        # TODO: What if a module doesn't stop? Add timeout to p.wait() and then do a p.kill() if timeout is hit
         if not self.started:
             logger.warning(
                 f"Tried to stop module {self.name}, but it hasn't been started"
@@ -682,7 +810,15 @@ class Module:
                 self._process.terminate()
             logger.debug(f"Waiting for module {self.name} to shut down")
             if self._process:
-                self._process.wait()
+                try:
+                    self._process.wait(timeout=MODULE_STOP_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    logger.warning(
+                        f"Module {self.name} didn't stop within "
+                        f"{MODULE_STOP_TIMEOUT:g}s, killing it"
+                    )
+                    self._process.kill()
+                    self._process.wait()
             logger.info(f"Stopped module {self.name}")
 
         assert not self.is_alive()
@@ -797,10 +933,13 @@ class Manager:
         # Set once shutdown begins so a late autostart thread cannot start
         # aw-notify after stop_all() has already run.
         self._shutting_down = False
+        # Thread currently between "launch admitted" and "handle published".
+        self._launch_thread: Optional[int] = None
         self._pending_autostart: Dict[str, object] = {}
         # Names claimed for spawn so two callers cannot both Popen after
         # releasing _notify_lock.
         self._starting: Dict[str, Tuple[Module, object]] = {}
+        self._status_errors: Set[Module] = set()
 
         self.discover_modules()
 
@@ -823,8 +962,24 @@ class Manager:
             if m not in self.modules:
                 self.modules.append(m)
 
+    def get_module_status(self, module: Module) -> Optional[bool]:
+        """Poll liveness, logging only once until either status poll succeeds."""
+        try:
+            alive = module.is_alive()
+        except Exception:
+            if module not in self._status_errors:
+                logger.exception(f"Failed to check status of module {module.name}")
+                self._status_errors.add(module)
+            # Unknown status is not a crash, nor a reason to skip others.
+            return None
+        self._status_errors.discard(module)
+        return alive
+
     def get_unexpected_stops(self) -> List[Module]:
-        return list(filter(lambda x: x.started and not x.is_alive(), self.modules))
+        return [
+            module for module in self.modules
+            if module.started and self.get_module_status(module) is False
+        ]
 
     def resolve(self, module_name: str) -> Optional[Module]:
         """The module that ``start``/``autostart`` runs for ``module_name``.
@@ -839,6 +994,37 @@ class Manager:
         if system:
             return system[0]
         return None
+
+    @property
+    def foreign_server_port(self) -> Optional[int]:
+        """A refused server port, if any. Set until aw-qt restarts."""
+        return next(
+            (
+                m.foreign_server_port
+                for m in self.modules
+                if m.foreign_server_port is not None
+            ),
+            None,
+        )
+
+    def _start_blocked(self, module: Module) -> bool:
+        # Watchers post to their own aw-client port, which aw-qt does not know,
+        # so any refusal blocks every dependent and the refused server itself.
+        if self.foreign_server_port is None:
+            return False
+        return (
+            module.name not in SERVER_MODULES
+            or module.foreign_server_port is not None
+        )
+
+    def _stop_refused_dependents(self) -> None:
+        # Caller holds _notify_lock.
+        if self.foreign_server_port is None:
+            return
+        self._pending_autostart.clear()
+        for module in self.modules:
+            if module.name not in SERVER_MODULES and module.started:
+                module.stop()
 
     def _take_start_locked(self, module_name: str) -> Optional[Tuple[Module, object]]:
         """Claim ``module_name`` for spawn. Caller holds ``_notify_lock``.
@@ -871,6 +1057,13 @@ class Manager:
         with self._notify_lock:
             if self._starting.get(module.name) is not request or self._shutting_down:
                 return
+            if self._start_blocked(module):
+                logger.error(
+                    f"Not starting {module.name}: server port "
+                    f"{self.foreign_server_port} was refused"
+                )
+                self._starting.pop(module.name, None)
+                return
 
         @contextmanager
         def launch_guard():
@@ -881,10 +1074,15 @@ class Manager:
                 allowed = (
                     not self._shutting_down
                     and self._starting.get(module.name) is request
+                    and not self._start_blocked(module)
                 )
+                if allowed:
+                    self._launch_thread = threading.get_ident()
                 try:
                     yield allowed
                 finally:
+                    if allowed:
+                        self._launch_thread = None
                     # A main-thread signal handler may reenter the RLock while
                     # Popen is running. Retire a handle published after that stop.
                     if allowed and (
@@ -899,6 +1097,7 @@ class Manager:
             with self._notify_lock:
                 if self._starting.get(module.name) is request:
                     self._starting.pop(module.name, None)
+                self._stop_refused_dependents()
 
     def start(self, module_name: str) -> None:
         with self._notify_lock:
@@ -981,8 +1180,12 @@ class Manager:
                     logger.exception(f"Failed to restart module {module.name}")
                     failed.append(module)
 
-    def toggle(self, module: Module) -> bool:
-        """Apply a tray choice to the selected copy, cancelling deferred startup."""
+    def toggle(self, module: Module) -> Optional[bool]:
+        """Apply a tray choice to the selected copy, cancelling deferred startup.
+
+        Returns the new started state, or None when a start was refused because
+        of a datastore refusal: the user did not choose to disable the module.
+        """
         with self._notify_lock:
             self._pending_autostart.pop(module.name, None)
             if self._shutting_down:
@@ -992,6 +1195,13 @@ class Manager:
                 # external-listener cache and enter Start under this lock.
                 module.stop()
                 return False
+            if self._start_blocked(module):
+                if module.started:
+                    # A crashed module is unticked in the menu, so this click
+                    # asked to start it, not to disable it. Reap the dead
+                    # process, but report a refusal so nothing is persisted.
+                    module.stop()
+                return None
             # Tray starts run synchronously, so a preparing claim belongs to
             # background startup, not a previous click. Replace it with this
             # explicit Start choice; the stale worker's guard will reject it.
@@ -1001,6 +1211,8 @@ class Manager:
             request = (module, object())
             self._starting[module.name] = request
         self._spawn_claimed((module, request))
+        if not module.started and self._start_blocked(module):
+            return None
         return module.started
 
     def autostart(
@@ -1169,6 +1381,16 @@ class Manager:
             for m in self.modules:
                 if m.name == NOTIFY_MODULE and m.started:
                     m.stop()
+
+    def defer_exit_if_launching(self) -> bool:
+        """Called from a signal handler: is this thread mid-launch?
+
+        Exiting between ``Popen`` returning and ``Module.started`` being set
+        would orphan the child: ``stop()`` is a no-op on a module that is not
+        yet marked started. In that window the caller must return instead of
+        exiting, and exit once the launch has retired its child.
+        """
+        return self._launch_thread == threading.get_ident()
 
     def stop_all(self) -> None:
         with self._notify_lock:

@@ -307,7 +307,9 @@ class TestTrayClick:
     def _process():
         process = MagicMock()
         process.returncode = None
-        process.wait.side_effect = lambda: setattr(process, "returncode", 0)
+        process.wait.side_effect = lambda timeout=None: setattr(
+            process, "returncode", 0
+        )
         return process
 
     def _tray(self, persist_toggles: bool, modules=()):
@@ -323,7 +325,7 @@ class TestTrayClick:
             testing=False,
             profile=DEFAULT_PROFILE,
             persist_toggles=persist_toggles,
-            _restart_timestamps={"aw-watcher-afk": [1.0]},
+            _restart_timestamps={module: [1.0] for module in modules},
         )
         return fake, lambda module: TrayIcon._on_module_clicked(fake, module)
 
@@ -340,7 +342,7 @@ class TestTrayClick:
         with patch("aw_qt.trayicon.persist_module_autostart") as persist:
             click(module)
         persist.assert_called_once_with("aw-watcher-afk", False, DEFAULT_PROFILE)
-        assert "aw-watcher-afk" not in fake._restart_timestamps
+        assert module not in fake._restart_timestamps
 
     @pytest.mark.parametrize("watcher", ["aw-watcher-window-wayland", "aw-awatcher"])
     def test_wayland_stop_stays_disabled_after_reload(self, watcher, monkeypatch):
@@ -449,6 +451,40 @@ class TestTrayClick:
         fake.manager._spawn_claimed(old_claim)
         self.spawned.assert_called_once()
         assert not fake.manager._starting
+
+    def test_start_blocked_by_refusal_is_not_persisted(self):
+        # A start refused because of a foreign datastore is not a choice to
+        # disable the watcher; saving it would drop it from autostart.
+        module = Module("aw-watcher-afk", Path("/bundled/aw-watcher-afk"), "bundled")
+        server = Module("aw-server-rust", Path("/bundled/aw-server-rust"), "bundled")
+        server.foreign_server_port = 5600
+        fake, click = self._tray(True, [server, module])
+        shown = []
+        fake._show_refusal = lambda: shown.append(True)
+        with patch("aw_qt.trayicon.persist_module_autostart") as persist:
+            click(module)
+        persist.assert_not_called()
+        self.spawned.assert_not_called()
+        assert shown == [True]
+
+    def test_click_on_crashed_module_under_refusal_is_not_persisted(self):
+        # A crashed module (started, not alive) is unticked in the menu, so a
+        # click is a start request. Under a refusal it must neither persist
+        # "disabled" nor leave the dead process marked as started.
+        module = Module("aw-watcher-afk", Path("/bundled/aw-watcher-afk"), "bundled")
+        server = Module("aw-server-rust", Path("/bundled/aw-server-rust"), "bundled")
+        server.foreign_server_port = 5600
+        module.started = True
+        assert not module.is_alive()
+        fake, click = self._tray(True, [server, module])
+        shown = []
+        fake._show_refusal = lambda: shown.append(True)
+        with patch("aw_qt.trayicon.persist_module_autostart") as persist:
+            click(module)
+        persist.assert_not_called()
+        self.spawned.assert_not_called()
+        assert not module.started
+        assert shown == [True]
 
     def test_system_copy_shadowed_by_bundled_is_not_persisted(self):
         bundled = self._module("bundled")
