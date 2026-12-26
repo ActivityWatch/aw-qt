@@ -17,6 +17,13 @@ from aw_qt import autostart
 
 REAL_SUBPROCESS_RUN = subprocess.run
 
+# A Windows temp path (C:\...) splits at the drive colon. The Linux backend
+# never runs on Windows.
+needs_posix_xdg_dirs = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="$XDG_CONFIG_DIRS is colon-separated and cannot hold a Windows path",
+)
+
 
 @pytest.fixture
 def fake_home(tmp_path, monkeypatch):
@@ -220,6 +227,7 @@ class TestLinuxBackend:
     # System-wide XDG entry detection (item 1 of aw-qt#136)
     # ------------------------------------------------------------------
 
+    @needs_posix_xdg_dirs
     def test_system_wide_entry_is_detected_when_no_user_entry(
         self, fake_home, tmp_path, monkeypatch
     ):
@@ -232,6 +240,7 @@ class TestLinuxBackend:
         monkeypatch.setenv("XDG_CONFIG_DIRS", str(tmp_path / "xdg_system"))
         assert autostart._linux_is_enabled()
 
+    @needs_posix_xdg_dirs
     def test_system_wide_disabled_entry_is_not_enabled(
         self, fake_home, tmp_path, monkeypatch
     ):
@@ -244,6 +253,7 @@ class TestLinuxBackend:
         monkeypatch.setenv("XDG_CONFIG_DIRS", str(tmp_path / "xdg_system"))
         assert not autostart._linux_is_enabled()
 
+    @needs_posix_xdg_dirs
     def test_user_hidden_overrides_system_wide_entry(
         self, fake_home, tmp_path, monkeypatch
     ):
@@ -260,6 +270,7 @@ class TestLinuxBackend:
         user_path.write_text("[Desktop Entry]\nHidden=true\n")
         assert not autostart._linux_is_enabled()
 
+    @needs_posix_xdg_dirs
     def test_disable_writes_hidden_override_when_system_entry_exists(
         self, fake_home, tmp_path, monkeypatch
     ):
@@ -279,6 +290,7 @@ class TestLinuxBackend:
         assert "Hidden=true" in user_path.read_text()
         assert not autostart._linux_is_enabled()
 
+    @needs_posix_xdg_dirs
     def test_enable_removes_hidden_override_when_system_entry_exists(
         self, fake_home, tmp_path, monkeypatch
     ):
@@ -298,6 +310,7 @@ class TestLinuxBackend:
         assert not autostart._linux_desktop_path().exists(), "override must be removed"
         assert autostart._linux_is_enabled()
 
+    @needs_posix_xdg_dirs
     def test_enable_writes_user_entry_when_system_entry_is_disabled(
         self, fake_home, tmp_path, monkeypatch
     ):
