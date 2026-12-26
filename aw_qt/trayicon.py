@@ -7,7 +7,6 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.error
 import webbrowser
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
@@ -35,7 +34,6 @@ from .manager import (
     SUPPORTER_SETTINGS_KEY,
     Manager,
     Module,
-    _read_notify_enabled_or_raise,
     write_notify_enabled,
 )
 from .profile import DEFAULT_PROFILE, TESTING_PROFILE
@@ -621,21 +619,9 @@ class TrayIcon(QSystemTrayIcon):
                 NOTIFY_ACTION_TEXT, self._on_notify_toggled
             )
             self._notify_action.setCheckable(True)
-            available = True
-            enabled = False
-            try:
-                enabled = _read_notify_enabled_or_raise(self.port, timeout=0.5)
-            except urllib.error.URLError as e:
-                if isinstance(e.reason, ConnectionRefusedError):
-                    available = False
-            except ConnectionRefusedError:
-                available = False
-            except (OSError, ValueError):
-                # No refusal, so most likely a busy server: keep the item usable.
-                # It is read again, with a longer limit, when the menu opens.
-                pass
-            self._notify_action.setChecked(enabled)
-            self._set_notify_available(available)
+            # Not offered until the first answer; this read never blocks.
+            self._set_notify_available(False)
+            self._refresh_notify_action()
             # The flag can also be changed from the web UI, re-read it on open
             menu.aboutToShow.connect(self._refresh_notify_action)
 

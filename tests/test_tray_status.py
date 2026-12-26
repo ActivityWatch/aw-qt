@@ -44,7 +44,6 @@ def enter_tray_patches(stack, module):
     stack.enter_context(patch("aw_qt.trayicon.QMenu"))
     stack.enter_context(patch("aw_qt.trayicon.QIcon"))
     stack.enter_context(patch("aw_qt.trayicon.autostart.is_supported", return_value=False))
-    stack.enter_context(patch("aw_qt.trayicon._read_notify_enabled_or_raise", return_value=False))
 
     def start(testing, launch_guard):
         with launch_guard() as allowed:
