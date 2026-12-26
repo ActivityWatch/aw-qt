@@ -631,6 +631,8 @@ class TrayIcon(QSystemTrayIcon):
             except ConnectionRefusedError:
                 available = False
             except (OSError, ValueError):
+                # No refusal, so most likely a busy server: keep the item usable.
+                # It is read again, with a longer limit, when the menu opens.
                 pass
             self._notify_action.setChecked(enabled)
             self._set_notify_available(available)

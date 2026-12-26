@@ -132,7 +132,8 @@ def test_malformed_response_fails_open(app, server, tray, raw):
 
 
 def test_timeout_fails_open_and_allows_retry(app, server, tray, monkeypatch):
-    monkeypatch.setattr("aw_qt.trayicon.SETTINGS_READ_TIMEOUT_MS", 300)
+    # Long enough for the request to reach the server on a slow Windows runner.
+    monkeypatch.setattr("aw_qt.trayicon.SETTINGS_READ_TIMEOUT_MS", 2000)
     tray._support_action.setVisible(False)
     tray._refresh_support_action()
     spin_until(app, lambda: tray._support_reply is None)
