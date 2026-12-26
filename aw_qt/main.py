@@ -15,7 +15,12 @@ from aw_core.log import setup_logging
 
 from . import autostart
 from .manager import Manager
-from .config import AwQtSettings, SERVER_MODULES, _read_server_port
+from .config import (
+    AwQtSettings,
+    SERVER_MODULES,
+    _read_server_port,
+    bypass_proxy_for_local_server,
+)
 from .profile import (
     DEFAULT_PROFILE,
     export_profile,
@@ -132,6 +137,8 @@ def main(
     testing = is_testing(profile)
     # Modules are spawned as subprocesses and inherit the profile from here.
     export_profile(profile)
+    # Before anything talks to the local server or starts a module.
+    bypass_proxy_for_local_server(os.environ)
 
     setup_logging("aw-qt", testing=testing, verbose=verbose, log_file=True)
     logger.info("Started aw-qt...")

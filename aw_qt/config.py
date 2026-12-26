@@ -1,7 +1,8 @@
 import logging
 import os
+import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -53,6 +54,39 @@ def child_environment() -> Dict[str, str]:
     """
     with _spawn_env_lock:
         return dict(os.environ)
+
+
+_LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def bypass_proxy_for_local_server(env: "MutableMapping[str, str]") -> None:
+    """Reach the server on this computer although a proxy is set.
+
+    With ``http_proxy`` set, many HTTP libraries send requests for 127.0.0.1 to
+    the proxy too, which can't answer them: modules record nothing, and aw-qt
+    itself takes the server for down. Servers elsewhere are still reached through
+    the proxy. Applied to ``os.environ`` at startup, so modules inherit it.
+    """
+    names = {name.lower() for name, value in env.items() if value}
+    # Without a proxy variable, leave the environment alone: on Windows and macOS,
+    # NO_PROXY alone makes Python ignore the proxy from the system settings.
+    if not names & {"http_proxy", "https_proxy", "all_proxy"}:
+        return
+    # Programs differ in which spelling they read first, so keep both the same.
+    # Windows doesn't tell them apart.
+    spellings = ("NO_PROXY",) if sys.platform == "win32" else ("NO_PROXY", "no_proxy")
+    current = [
+        host.strip()
+        for name in spellings
+        for host in env.get(name, "").split(",")
+        if host.strip()
+    ]
+    # "*" in one spelling must not be undone by a narrower list in the other.
+    value = (
+        "*" if "*" in current else ",".join(dict.fromkeys([*current, *_LOCAL_HOSTS]))
+    )
+    for name in spellings:
+        env[name] = value
 
 
 @contextmanager
