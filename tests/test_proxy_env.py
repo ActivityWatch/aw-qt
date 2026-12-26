@@ -17,11 +17,12 @@ LOCAL = "127.0.0.1,localhost,::1"
 PROXY = "http://proxy.example:3128"
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def not_windows(monkeypatch):
     monkeypatch.setattr("aw_qt.config.sys.platform", "linux")
 
 
+@pytest.mark.usefixtures("not_windows")
 @pytest.mark.parametrize("name", ["http_proxy", "HTTP_PROXY", "ALL_PROXY"])
 def test_local_hosts_are_excluded_from_the_proxy(name):
     env = {name: PROXY}
@@ -29,6 +30,7 @@ def test_local_hosts_are_excluded_from_the_proxy(name):
     assert env == {name: PROXY, "NO_PROXY": LOCAL, "no_proxy": LOCAL}
 
 
+@pytest.mark.usefixtures("not_windows")
 def test_the_users_own_exceptions_are_kept():
     env = {"http_proxy": PROXY, "NO_PROXY": "localhost, .corp.example"}
     bypass_proxy_for_local_server(env)
@@ -46,6 +48,7 @@ def test_environment_is_left_alone_when_there_is_nothing_to_do(env):
     assert env == before
 
 
+@pytest.mark.usefixtures("not_windows")
 @pytest.mark.parametrize("other", [{}, {"no_proxy": ".corp.example"}])
 def test_a_wildcard_in_one_spelling_wins(other):
     env = {"http_proxy": PROXY, "NO_PROXY": "*", **other}
