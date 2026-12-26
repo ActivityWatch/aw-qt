@@ -4,6 +4,7 @@ import logging
 import subprocess
 import platform
 import signal
+import select
 import threading
 from typing import Optional
 from time import sleep
@@ -14,7 +15,12 @@ from aw_core.log import setup_logging
 
 from . import autostart
 from .manager import Manager
-from .config import AwQtSettings, SERVER_MODULES, _read_server_port
+from .config import (
+    AwQtSettings,
+    SERVER_MODULES,
+    _read_server_port,
+    bypass_proxy_for_local_server,
+)
 from .profile import (
     DEFAULT_PROFILE,
     export_profile,
@@ -24,6 +30,32 @@ from .profile import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_output_streams() -> None:
+    # Desktop launchers can leave stdout/stderr on a disconnected terminal or pipe.
+    # Repair unusable descriptors before either aw-qt or its modules write.
+    for fd in (1, 2):
+        unusable = False
+        try:
+            os.write(fd, b"")
+            if sys.platform != "win32":
+                poller = select.poll()
+                # A zero event mask still reports errors and hangups.
+                poller.register(fd, 0)
+                unusable = bool(poller.poll(0))
+        except OSError:
+            unusable = True
+        if not unusable:
+            continue
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        if devnull == fd:
+            os.set_inheritable(fd, True)
+        else:
+            try:
+                os.dup2(devnull, fd)
+            finally:
+                os.close(devnull)
 
 
 def _install_startup_signal_handlers(manager: Manager) -> threading.Event:
@@ -140,6 +172,8 @@ def main(
     no_gui: bool,
     interactive_cli: bool,
 ) -> None:
+    _ensure_output_streams()
+
     # Since the .app can crash when started from Finder for unknown reasons, we send a syslog message here to make debugging easier.
     if platform.system() == "Darwin":
         subprocess.call("syslog -s 'aw-qt started'", shell=True)
@@ -151,6 +185,8 @@ def main(
     testing = is_testing(profile)
     # Modules are spawned as subprocesses and inherit the profile from here.
     export_profile(profile)
+    # Before anything talks to the local server or starts a module.
+    bypass_proxy_for_local_server(os.environ)
 
     setup_logging("aw-qt", testing=testing, verbose=verbose, log_file=True)
     logger.info("Started aw-qt...")
