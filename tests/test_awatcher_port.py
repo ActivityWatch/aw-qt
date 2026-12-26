@@ -7,6 +7,10 @@ import pytest
 
 from aw_qt.manager import Manager, Module
 
+# aw-qt starts a module by its native path, so on Windows these are backslashed.
+AWATCHER = str(Path("/bundled/aw-awatcher"))
+AFK = str(Path("/bundled/aw-watcher-afk"))
+
 
 def spawned_args(module, testing=False):
     with patch("aw_qt.manager.subprocess.Popen") as popen:
@@ -21,17 +25,17 @@ def awatcher(port=None):
 
 
 def test_gets_the_port_of_a_non_default_server():
-    assert spawned_args(awatcher(5667)) == ["/bundled/aw-awatcher", "--port", "5667"]
+    assert spawned_args(awatcher(5667)) == [AWATCHER, "--port", "5667"]
 
 
 def test_own_config_stays_in_charge_at_the_default_port():
     # A user may have pointed awatcher at another host or port themselves.
-    assert spawned_args(awatcher(5600)) == ["/bundled/aw-awatcher"]
+    assert spawned_args(awatcher(5600)) == [AWATCHER]
 
 
 def test_testing_passes_the_port_instead_of_an_unknown_flag():
     assert spawned_args(awatcher(5666), testing=True) == [
-        "/bundled/aw-awatcher", "--port", "5666"
+        AWATCHER, "--port", "5666"
     ]
 
 
@@ -41,7 +45,7 @@ def test_without_autostart_reads_the_configured_port(monkeypatch):
         "aw_qt.config._read_server_port", lambda profile: profiles.append(profile) or 5670
     )
     monkeypatch.setenv("AW_PROFILE", "study")
-    assert spawned_args(awatcher()) == ["/bundled/aw-awatcher", "--port", "5670"]
+    assert spawned_args(awatcher()) == [AWATCHER, "--port", "5670"]
     assert profiles == ["study"]
 
 
@@ -49,7 +53,7 @@ def test_without_autostart_reads_the_configured_port(monkeypatch):
 def test_other_watchers_are_unchanged(testing, expected):
     module = Module("aw-watcher-afk", Path("/bundled/aw-watcher-afk"), "bundled")
     module.server_port = 5667
-    assert spawned_args(module, testing) == ["/bundled/aw-watcher-afk", *expected]
+    assert spawned_args(module, testing) == [AFK, *expected]
 
 
 def test_autostart_on_wayland_passes_the_server_port():
@@ -74,5 +78,5 @@ def test_autostart_on_wayland_passes_the_server_port():
             thread.join(10)
 
     commands = [call.args[0] for call in popen.call_args_list]
-    assert ["/bundled/aw-awatcher", "--port", "5667"] in commands
+    assert [AWATCHER, "--port", "5667"] in commands
     assert not any("aw-watcher" in command[0] for command in commands)
