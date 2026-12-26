@@ -46,7 +46,7 @@ from .manager import (
 )
 from .profile import DEFAULT_PROFILE, TESTING_PROFILE
 from .serverport import bind_error, describe_bind_error
-from .wayland import GNOME_EXTENSION_URL, check_gnome_extension, no_tray_message
+from .wayland import GNOME_EXTENSION_URL, check_gnome_extension
 
 logger = logging.getLogger(__name__)
 
@@ -328,14 +328,19 @@ class TrayIcon(QSystemTrayIcon):
         cutoff = now - self.RESTART_WINDOW_SECONDS
         return sum(1 for t in timestamps if t > cutoff)
 
-    def _show_refusal(self) -> None:
-        self.showMessage(
-            "ActivityWatch is not recording",
+    def _refusal_text(self) -> str:
+        return (
             f"The server on port {self.manager.foreign_server_port} could not be "
             "confirmed as this account's; it may be another user's. Set another "
             "port for this account in the aw-server and aw-client configs. If "
             "you use that server on purpose, remove the server from "
-            "autostart_modules in the aw-qt config. Then restart ActivityWatch.",
+            "autostart_modules in the aw-qt config. Then restart ActivityWatch."
+        )
+
+    def _show_refusal(self) -> None:
+        self.showMessage(
+            "ActivityWatch is not recording",
+            self._refusal_text(),
             QSystemTrayIcon.MessageIcon.Warning,
             15000,
         )
@@ -920,7 +925,7 @@ class TrayIcon(QSystemTrayIcon):
 
 
 # Set by exit(). QApplication.quit() does nothing until app.exec() runs, so a
-# SIGTERM/SIGINT during the system-tray wait or its error dialog in run() would
+# SIGTERM/SIGINT during the system-tray wait in run() would
 # stop the modules but leave aw-qt running, holding its single-instance lock.
 _quit_requested = False
 
@@ -939,8 +944,7 @@ def exit(manager: Manager) -> None:
 
 
 def _end_event_loops() -> None:
-    # A modal dialog (e.g. the "no system tray" error) runs its own event loop;
-    # end it so run() can return.
+    # A modal dialog runs its own event loop; end it so run() can return.
     modal = QApplication.activeModalWidget()
     if isinstance(modal, QDialog):
         modal.reject()
@@ -992,6 +996,43 @@ def _handle_qt_message(
         except ValueError:
             pass  # Qt reported this from another thread than the main one
         manager.stop_all()
+
+
+def _show_no_tray_message(tray_icon: TrayIcon, parent: QWidget) -> None:
+    """Say that ActivityWatch has no icon and whether it records; offer to quit.
+
+    Not modal: the main event loop has to run meanwhile, because it restarts
+    crashed modules. If a tray turns up later, Qt adds the icon by itself.
+    """
+    box = QMessageBox(parent)
+    box.setWindowTitle("ActivityWatch")
+    # The refusal's own message needs a tray. The dashboard would be the other
+    # server's, so it is not offered.
+    refused = tray_icon.manager.foreign_server_port is not None
+    if refused:
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText("ActivityWatch is not recording.")
+        box.setInformativeText(tray_icon._refusal_text())
+    else:
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText("ActivityWatch is running, but there is no place for its icon.")
+        box.setInformativeText(
+            "Your desktop has no system tray. Your activity is still recorded; "
+            f"see it at {tray_icon.root_url}.\n\n"
+            "On GNOME, the AppIndicator extension adds a place for the icon."
+        )
+    ok = box.addButton(QMessageBox.StandardButton.Ok)
+    if not refused:
+        dashboard = box.addButton("Open Dashboard", QMessageBox.ButtonRole.ActionRole)
+        assert dashboard is not None
+        dashboard.clicked.connect(lambda: tray_icon._open_dashboard())
+    quit_button = box.addButton("Quit", QMessageBox.ButtonRole.DestructiveRole)
+    # Closing the message in any other way than with Quit goes on recording.
+    box.setDefaultButton(ok)
+    box.setEscapeButton(ok)
+    assert quit_button is not None
+    quit_button.clicked.connect(lambda: exit(tray_icon.manager))
+    box.show()
 
 
 def run(
@@ -1055,6 +1096,7 @@ def run(
     # "if the system tray is currently unavailable but becomes available
     # later, QSystemTrayIcon will automatically add an entry."
     # See: https://github.com/ActivityWatch/aw-qt/issues/97
+    no_tray = False
     if not QSystemTrayIcon.isSystemTrayAvailable():
         logger.info("System tray not yet available, waiting up to 10 s...")
         for i in range(10):
@@ -1069,15 +1111,8 @@ def run(
         else:
             if _quit_requested:
                 return 0
-            QtCore.QTimer.singleShot(0, _honour_pending_quit)
-            QMessageBox.critical(
-                widget,
-                "Systray",
-                no_tray_message(),
-            )
-            if _quit_requested:
-                return 0
-            sys.exit(1)
+            no_tray = True
+            logger.warning("No system tray found, running without an icon")
 
     if sys.platform == "darwin":
         icon = QIcon("icons:black-monochrome-logo.png")
@@ -1124,6 +1159,9 @@ def run(
         QtCore.QTimer.singleShot(0, show_startup_notice)
 
     QApplication.setQuitOnLastWindowClosed(False)
+
+    if no_tray:
+        _show_no_tray_message(trayIcon, widget)
 
     logger.info("Initialized aw-qt and trayicon successfully")
     if _quit_requested:
