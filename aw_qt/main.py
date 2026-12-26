@@ -7,7 +7,6 @@ import signal
 import select
 import threading
 from typing import Optional
-from time import sleep
 
 import click
 from PyQt6.QtCore import QLockFile
@@ -201,15 +200,11 @@ def main(
         _interactive_cli(manager)
         error_code = 0
     else:
-        # wait for signal to quit
-        if sys.platform == "win32":
-            # Windows doesn't support signals, so we just sleep until interrupted
-            try:
-                sleep(threading.TIMEOUT_MAX)
-            except KeyboardInterrupt:
-                pass
-        else:
-            signal.pause()
+        # Restart crashed modules until a signal to quit
+        try:
+            manager.supervise()
+        except KeyboardInterrupt:
+            pass  # Ctrl+C: stop the modules below
 
         error_code = 0
 
