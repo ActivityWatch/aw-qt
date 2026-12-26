@@ -19,7 +19,7 @@ import aw_core
 import aw_core.dirs
 import platformdirs
 
-from .config import bypass_proxy_for_local_server, child_environment
+from .config import child_environment
 from .wayland import WAYLAND_WATCHER  # noqa: F401 - retained for existing imports
 from .wayland import (
     WAYLAND_WATCHERS,
@@ -603,7 +603,6 @@ class Module:
         # the manager launch guard until this environment lock is released.
         with _spawn_env_lock:
             env = child_environment()
-            bypass_proxy_for_local_server(env)
             if self.name == "aw-server-rust":
                 profile = profile_from_env(testing)
                 port = self._get_server_port(testing)
