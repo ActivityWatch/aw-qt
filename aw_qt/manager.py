@@ -36,6 +36,10 @@ from .wayland import (
 
 logger = logging.getLogger(__name__)
 
+# What urlopen() raises when no ActivityWatch server answers on a port. Another
+# program there that doesn't speak HTTP gives an HTTPException, not an OSError.
+_NO_ANSWER = (OSError, http.client.HTTPException)
+
 # The path of aw_qt
 _module_dir = os.path.dirname(os.path.realpath(__file__))
 
@@ -163,7 +167,7 @@ def read_notify_settings(port: int, timeout: float = 2.0) -> dict:
     try:
         with urllib.request.urlopen(_notify_settings_url(port), timeout=timeout) as resp:
             data = json.load(resp)
-    except (urllib.error.URLError, OSError, ValueError):
+    except (*_NO_ANSWER, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -203,7 +207,7 @@ def read_notify_enabled_or_none(port: int, timeout: float = 2.0) -> Optional[boo
     """
     try:
         return _read_notify_enabled_or_raise(port, timeout)
-    except (urllib.error.URLError, OSError, ValueError):
+    except (*_NO_ANSWER, ValueError):
         return None
 
 
@@ -218,7 +222,7 @@ def write_notify_enabled(port: int, enabled: bool, timeout: float = 2.0) -> bool
     """
     try:
         settings = _read_notify_settings_or_raise(port, timeout)
-    except (urllib.error.URLError, OSError, ValueError):
+    except (*_NO_ANSWER, ValueError):
         return False
     settings["enabled"] = enabled
     req = urllib.request.Request(
@@ -230,7 +234,7 @@ def write_notify_enabled(port: int, enabled: bool, timeout: float = 2.0) -> bool
     try:
         with urllib.request.urlopen(req, timeout=timeout):
             return True
-    except (urllib.error.URLError, OSError):
+    except _NO_ANSWER:
         return False
 
 
@@ -248,7 +252,7 @@ def read_supporter(port: int, timeout: float = 2.0) -> bool:
             timeout=timeout,
         ) as resp:
             value = json.load(resp)
-    except (urllib.error.URLError, OSError, ValueError):
+    except (*_NO_ANSWER, ValueError):
         return False
     return value is True
 
@@ -271,7 +275,7 @@ def wait_for_server(port: int, timeout: float = 60.0, interval: float = 0.5) -> 
                 f"http://localhost:{port}/api/0/info", timeout=1.0
             ):
                 return True
-        except (urllib.error.URLError, OSError):
+        except _NO_ANSWER:
             pass
         if monotonic() >= deadline:
             return False
@@ -594,7 +598,7 @@ class Module:
             ):
                 self._external_server_port = port
                 return True
-        except (urllib.error.URLError, OSError):
+        except _NO_ANSWER:
             return False
 
     def _refusal_reason(self, port: int, testing: bool) -> Optional[str]:
@@ -1399,7 +1403,7 @@ class Manager:
                     try:
                         enabled = _read_notify_enabled_or_raise(port)
                         break
-                    except (urllib.error.URLError, OSError, ValueError) as e:
+                    except (*_NO_ANSWER, ValueError) as e:
                         logger.warning(f"Could not read {NOTIFY_MODULE} setting: {e}")
                         sleep(1.0)
                 if enabled is None:
