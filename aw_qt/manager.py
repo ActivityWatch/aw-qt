@@ -62,6 +62,10 @@ SUPPORTER_SETTINGS_KEY = "supporter"
 # the server answers (or after the wait times out).
 SERVER_DEPENDENT_MODULES = {"aw-sync"}
 
+# How long Module.stop() waits for a module to exit after terminate() before it
+# kills it. Long enough for a server to finish writing to its database.
+MODULE_STOP_TIMEOUT = 10.0
+
 
 def _select_wayland_watcher(available_names: Set[str]) -> Optional[str]:
     """Return the first available Wayland watcher implementation, if any."""
@@ -532,6 +536,27 @@ class Module:
                 return _read_aw_server_port(profile) or default_port
             return _read_server_rust_port(profile) or default_port
 
+    def _get_server_host(self, testing: bool) -> Optional[str]:
+        if self.name not in ("aw-server", "aw-server-rust"):
+            return None
+
+        from .config import _read_aw_server_host, _read_server_rust_host, _spawn_env_lock
+        from .profile import profile_from_env
+
+        with _spawn_env_lock:
+            profile = profile_from_env(testing)
+            if self.name == "aw-server":
+                return _read_aw_server_host(profile) or "localhost"
+            return _read_server_rust_host(profile) or "127.0.0.1"
+
+    def get_server_address(self, testing: bool) -> Optional[Tuple[str, int]]:
+        """The configured (host, port) for server modules, None otherwise."""
+        port = self._get_server_port(testing)
+        host = self._get_server_host(testing)
+        if port is None or host is None:
+            return None
+        return host, port
+
     def _probe_external_server(self, testing: bool, timeout: float = 0.2) -> bool:
         # Reprobe an adopted endpoint without config/environment lookup: callers
         # such as Manager.start may hold _notify_lock during is_alive().
@@ -749,8 +774,10 @@ class Module:
     def stop(self) -> None:
         """
         Stops a module, and waits until it terminates.
+
+        A module that hasn't exited ``MODULE_STOP_TIMEOUT`` seconds after
+        terminate() is killed, so one that ignores SIGTERM can't hang shutdown.
         """
-        # TODO: What if a module doesn't stop? Add timeout to p.wait() and then do a p.kill() if timeout is hit
         if not self.started:
             logger.warning(
                 f"Tried to stop module {self.name}, but it hasn't been started"
@@ -777,7 +804,15 @@ class Module:
                 self._process.terminate()
             logger.debug(f"Waiting for module {self.name} to shut down")
             if self._process:
-                self._process.wait()
+                try:
+                    self._process.wait(timeout=MODULE_STOP_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    logger.warning(
+                        f"Module {self.name} didn't stop within "
+                        f"{MODULE_STOP_TIMEOUT:g}s, killing it"
+                    )
+                    self._process.kill()
+                    self._process.wait()
             logger.info(f"Stopped module {self.name}")
 
         assert not self.is_alive()
@@ -896,6 +931,7 @@ class Manager:
         # Names claimed for spawn so two callers cannot both Popen after
         # releasing _notify_lock.
         self._starting: Dict[str, Tuple[Module, object]] = {}
+        self._status_errors: Set[Module] = set()
 
         self.discover_modules()
 
@@ -918,8 +954,24 @@ class Manager:
             if m not in self.modules:
                 self.modules.append(m)
 
+    def get_module_status(self, module: Module) -> Optional[bool]:
+        """Poll liveness, logging only once until either status poll succeeds."""
+        try:
+            alive = module.is_alive()
+        except Exception:
+            if module not in self._status_errors:
+                logger.exception(f"Failed to check status of module {module.name}")
+                self._status_errors.add(module)
+            # Unknown status is not a crash, nor a reason to skip others.
+            return None
+        self._status_errors.discard(module)
+        return alive
+
     def get_unexpected_stops(self) -> List[Module]:
-        return list(filter(lambda x: x.started and not x.is_alive(), self.modules))
+        return [
+            module for module in self.modules
+            if module.started and self.get_module_status(module) is False
+        ]
 
     def resolve(self, module_name: str) -> Optional[Module]:
         """The module that ``start``/``autostart`` runs for ``module_name``.
