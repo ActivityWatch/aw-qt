@@ -831,6 +831,8 @@ class Manager:
         # Set once shutdown begins so a late autostart thread cannot start
         # aw-notify after stop_all() has already run.
         self._shutting_down = False
+        # Thread currently between "launch admitted" and "handle published".
+        self._launch_thread: Optional[int] = None
         self._pending_autostart: Dict[str, object] = {}
         # Names claimed for spawn so two callers cannot both Popen after
         # releasing _notify_lock.
@@ -933,9 +935,13 @@ class Manager:
                     not self._shutting_down
                     and self._starting.get(module.name) is request
                 )
+                if allowed:
+                    self._launch_thread = threading.get_ident()
                 try:
                     yield allowed
                 finally:
+                    if allowed:
+                        self._launch_thread = None
                     # A main-thread signal handler may reenter the RLock while
                     # Popen is running. Retire a handle published after that stop.
                     if allowed and (
@@ -1181,6 +1187,16 @@ class Manager:
             for m in self.modules:
                 if m.name == NOTIFY_MODULE and m.started:
                     m.stop()
+
+    def defer_exit_if_launching(self) -> bool:
+        """Called from a signal handler: is this thread mid-launch?
+
+        Exiting between ``Popen`` returning and ``Module.started`` being set
+        would orphan the child: ``stop()`` is a no-op on a module that is not
+        yet marked started. In that window the caller must return instead of
+        exiting, and exit once the launch has retired its child.
+        """
+        return self._launch_thread == threading.get_ident()
 
     def stop_all(self) -> None:
         with self._notify_lock:
