@@ -176,16 +176,16 @@ def test_server_port_waits_for_profile_rewrite(monkeypatch):
 def test_adopted_server_reprobe_uses_adopted_port_not_environment():
     manager, module = make_manager("aw-server-rust")
     with patch.object(module, "_get_server_port", return_value=5611), patch(
-        "aw_qt.manager.urllib.request.urlopen"
+        "aw_qt.manager._server_info"
     ) as opened:
         opened.return_value.__enter__.return_value.read.return_value = b"{}"
         module.start(False)
     module._external_server_probe_cache = None
     with patch.object(module, "_get_server_port", side_effect=AssertionError("env lookup under manager lock")), patch(
-        "aw_qt.manager.urllib.request.urlopen"
+        "aw_qt.manager._server_info"
     ) as opened:
         manager.start(module.name)
-    opened.assert_called_once_with("http://localhost:5611/api/0/info", timeout=0.2)
+    opened.assert_called_once_with(5611, 0.2)
 
 
 def test_selecting_other_copy_replaces_preparing_autostart():

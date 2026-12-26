@@ -131,11 +131,11 @@ class TestModuleServerProbe:
 
         with (
             patch.object(mod, "_get_server_port", return_value=5600),
-            patch("urllib.request.urlopen", return_value=response) as urlopen,
+            patch.object(manager_module, "_server_info", return_value=response) as info,
         ):
             assert mod._probe_external_server(testing=False) is True
 
-        urlopen.assert_called_once_with("http://localhost:5600/api/0/info", timeout=0.2)
+        info.assert_called_once_with(5600, 0.2)
         response.__enter__.assert_called_once_with()
         response.__exit__.assert_called_once()
 
@@ -145,11 +145,11 @@ class TestModuleServerProbe:
 
         with (
             patch.object(mod, "_get_server_port", return_value=5600),
-            patch("urllib.request.urlopen", return_value=response) as urlopen,
+            patch.object(manager_module, "_server_info", return_value=response) as info,
         ):
             assert mod._probe_external_server(testing=False, timeout=1.0) is True
 
-        urlopen.assert_called_once_with("http://localhost:5600/api/0/info", timeout=1.0)
+        info.assert_called_once_with(5600, 1.0)
 
     def test_probe_external_server_cached_reuses_recent_result(self):
         mod = Module("aw-server", Path("/usr/bin/aw-server"), "system")

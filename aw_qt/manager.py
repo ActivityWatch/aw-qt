@@ -6,6 +6,7 @@ import socket
 import threading
 import subprocess
 import platform
+import socket
 import http.client
 import io
 import urllib.error
@@ -13,7 +14,7 @@ import urllib.request
 from pathlib import Path
 from glob import glob
 from time import monotonic, sleep
-from typing import Optional, List, Hashable, Set, Iterable, Dict, Tuple, Callable, ContextManager, Sequence
+from typing import Optional, List, Hashable, Set, Iterable, Iterator, Dict, Tuple, Callable, ContextManager, Sequence
 from contextlib import contextmanager, nullcontext
 
 import aw_core
@@ -36,9 +37,11 @@ from .wayland import (
 
 logger = logging.getLogger(__name__)
 
-# What urlopen() raises when no ActivityWatch server answers on a port. Another
+# What asking for /api/0/info raises when no ActivityWatch server answers on a port. Another
 # program there that doesn't speak HTTP gives an HTTPException, not an OSError.
 _NO_ANSWER = (OSError, http.client.HTTPException)
+# Two classes until Python 3.10.
+_TIMED_OUT = (socket.timeout, TimeoutError)
 
 # The path of aw_qt
 _module_dir = os.path.dirname(os.path.realpath(__file__))
@@ -271,9 +274,7 @@ def wait_for_server(port: int, timeout: float = 60.0, interval: float = 0.5) -> 
     deadline = monotonic() + timeout
     while True:
         try:
-            with urllib.request.urlopen(
-                f"http://localhost:{port}/api/0/info", timeout=1.0
-            ):
+            with _server_info(port, timeout=1.0):
                 return True
         except _NO_ANSWER:
             pass
@@ -438,6 +439,38 @@ class _DashboardInfoSocket:
         return io.BufferedReader(_DashboardInfoReader(self.sock, self.deadline))
 
 
+@contextmanager
+def _server_info(port: int, timeout: float) -> Iterator[http.client.HTTPResponse]:
+    """The 200 response to GET /api/0/info from whatever listens on ``port``.
+
+    That may be any program, and the callers run on the Qt thread. ``timeout``
+    therefore covers the whole answer: urllib's restarts at every read, so a
+    listener that sends a byte now and then would freeze the tray. Raises one of
+    ``_NO_ANSWER`` if the answer is late, not HTTP or not a 200.
+    """
+    conn = http.client.HTTPConnection("localhost", port, timeout=timeout)
+    try:
+        try:
+            conn.connect()
+        except _TIMED_OUT as e:
+            # Proves nothing: on Windows, a closed port looks like that too. Keep
+            # it apart from a listener that took the request and is slow.
+            raise urllib.error.URLError(e) from e
+        # Not before connect(): Windows can use up the timeout on ::1 before it
+        # tries 127.0.0.1. connect() is bounded per address.
+        deadline = monotonic() + timeout
+        conn.request("GET", "/api/0/info")
+        with http.client.HTTPResponse(
+            _DashboardInfoSocket(conn.sock, deadline)  # type: ignore[arg-type]
+        ) as response:
+            response.begin()
+            if response.status != 200:
+                raise http.client.HTTPException(f"HTTP status {response.status}")
+            yield response
+    finally:
+        conn.close()
+
+
 def _server_data_roots(appname: str) -> Set[Path]:
     """Every per-user data root an aw-server could use for ``appname``.
 
@@ -494,11 +527,9 @@ def _listener_identity(
     server of our own must get time to answer.
     """
     try:
-        with urllib.request.urlopen(
-            f"http://localhost:{port}/api/0/info", timeout=timeout
-        ) as response:
+        with _server_info(port, timeout) as response:
             info = json.loads(response.read(DASHBOARD_INFO_MAX_BYTES + 1))
-    except (OSError, ValueError, RecursionError, http.client.HTTPException):
+    except (*_NO_ANSWER, ValueError, RecursionError):
         return None
     if not isinstance(info, dict):
         return None
@@ -593,9 +624,7 @@ class Module:
             return False
 
         try:
-            with urllib.request.urlopen(
-                f"http://localhost:{port}/api/0/info", timeout=timeout
-            ):
+            with _server_info(port, timeout):
                 self._external_server_port = port
                 return True
         except _NO_ANSWER:
