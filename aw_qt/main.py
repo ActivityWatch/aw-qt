@@ -1,15 +1,19 @@
 import os
 import sys
 import logging
+import sqlite3
 import subprocess
 import platform
 import signal
 import select
 import threading
-from typing import Optional
+from pathlib import Path
+from typing import Callable, Optional, Sequence, Tuple
 from time import sleep
 
+import aw_core.dirs
 import click
+import platformdirs
 from PyQt6.QtCore import QLockFile
 from aw_core.log import setup_logging
 
@@ -106,6 +110,110 @@ def _install_startup_signal_handlers(manager: Manager) -> threading.Event:
     return exit_requested
 
 
+def _rust_db_newest_event(db_path: Path) -> Optional[int]:
+    """Return the id of the newest event in an aw-server-rust database, None without one."""
+    try:
+        if not db_path.is_file() or db_path.stat().st_size == 0:
+            return None
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
+        with sqlite3.connect(uri, uri=True, timeout=1.0) as conn:
+            newest: Optional[int] = conn.execute(
+                "SELECT MAX(id) FROM events"
+            ).fetchone()[0]
+            return newest
+    except (OSError, sqlite3.Error):
+        return None
+
+
+def _python_server_started_by_us(manager: Manager) -> bool:
+    """Whether aw-qt launched Python aw-server itself, rather than adopting a running server.
+
+    ``Module.start`` sets ``adopted_external_server`` when something already answers
+    on the port. ``/api/0/info`` does not say which server that is, so the caller
+    cannot claim Python aw-server is running.
+    """
+    # ``manager.modules`` can hold a bundled and a system copy in arbitrary order,
+    # and only the one ``autostart`` launched is ``started``. Look at every copy.
+    return any(
+        module.name == "aw-server"
+        and module.started
+        and not module.adopted_external_server
+        for module in getattr(manager, "modules", None) or []
+    )
+
+
+def _rust_server_data_dir() -> Path:
+    """Where aw-server-rust keeps its SQLite databases for this user.
+
+    aw-core's platformdirs data dir on Windows is
+    %LOCALAPPDATA%\\activitywatch\\activitywatch (appauthor defaults to the
+    appname), but aw-server-rust stores data in %LOCALAPPDATA%\\activitywatch.
+    Linux and macOS layouts already agree.
+    """
+    if sys.platform == "win32":
+        return (
+            Path(
+                platformdirs.user_data_dir(
+                    aw_core.dirs._get_appname(), appauthor=False
+                )
+            )
+            / "aw-server-rust"
+        )
+    return Path(aw_core.dirs.get_data_dir("aw-server-rust"))
+
+
+def _other_server_notice_file(profile: str) -> Path:
+    return Path(
+        aw_core.dirs.get_data_dir("aw-qt"),
+        f"other-server-notice{profile_suffix(profile)}.txt",
+    )
+
+
+def other_server_data_notice(
+    profile: str,
+    autostart_modules: Sequence[str],
+    python_server_started: bool = True,
+) -> Optional[Tuple[str, Callable[[], None]]]:
+    """Tell the user about history that only the new app (aw-server-rust) shows.
+
+    Returns the text and a function to call once the user has seen it. After that
+    the notice stays away until the other database has recorded something new.
+    """
+    if "aw-server-rust" in autostart_modules or "aw-server" not in autostart_modules:
+        return None
+    # The notice claims Python aw-server is what the user is running. That is only
+    # true when aw-qt started it; an adopted external server may be aw-server-rust.
+    if not python_server_started:
+        return None
+    newest = _rust_db_newest_event(
+        _rust_server_data_dir() / f"sqlite{profile_suffix(profile)}.db"
+    )
+    if newest is None:
+        return None
+
+    try:
+        seen_file = _other_server_notice_file(profile)
+        if seen_file.read_text(encoding="utf-8").strip() == str(newest):
+            return None
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeError):
+        logger.warning("Could not read which notice was shown", exc_info=True)
+
+    def mark_seen() -> None:
+        try:
+            _other_server_notice_file(profile).write_text(str(newest), encoding="utf-8")
+        except OSError:
+            # Worst case the notice comes once more at the next start.
+            logger.warning("Could not save that the notice was shown", exc_info=True)
+
+    return (
+        "You have also recorded with the new ActivityWatch app. That time is not "
+        "shown here, it is kept in its own database. Start the new app to see it.",
+        mark_seen,
+    )
+
+
 def _acquire_single_instance_lock(profile: str) -> QLockFile:
     """Ensure only one instance of aw-qt runs at a time.
 
@@ -113,8 +221,6 @@ def _acquire_single_instance_lock(profile: str) -> QLockFile:
     The returned lock must be kept alive for the duration of the process.
     Exits with code 1 if another instance is already running.
     """
-    import aw_core.dirs
-
     data_dir = aw_core.dirs.get_data_dir("aw-qt")
     lock_path = os.path.join(data_dir, f"aw-qt{profile_suffix(profile)}.lock")
 
@@ -244,6 +350,14 @@ def main(
         # A startup signal arrived mid-launch; the launch retired its child.
         sys.exit(0)
 
+    startup_notice = other_server_data_notice(
+        profile,
+        _autostart_modules,
+        python_server_started=_python_server_started_by_us(manager),
+    )
+    if startup_notice:
+        logger.warning(startup_notice[0])
+
     if not no_gui and not interactive_cli:
         from . import trayicon  # pylint: disable=import-outside-toplevel
 
@@ -254,6 +368,7 @@ def main(
             port=port,
             profile=profile,
             persist_toggles=not autostart_overridden,
+            startup_notice=startup_notice,
         )
     elif interactive_cli:
         # just an experiment, don't really see the use right now

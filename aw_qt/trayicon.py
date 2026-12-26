@@ -10,7 +10,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlencode
 
 import aw_core
@@ -976,6 +976,7 @@ def run(
     port: Optional[int] = None,
     profile: str = DEFAULT_PROFILE,
     persist_toggles: bool = True,
+    startup_notice: Optional[Tuple[str, Callable[[], None]]] = None,
 ) -> Any:
     global _quit_requested
     _quit_requested = False  # scope it to this run: exit() may have run earlier
@@ -1077,6 +1078,24 @@ def run(
     # appear empty when it is only set before the icon is visible.
     # See: https://github.com/ActivityWatch/aw-qt/issues/112
     trayIcon.setToolTip(trayIcon.toolTip())
+    if startup_notice:
+        text, mark_seen = startup_notice
+
+        def show_startup_notice() -> None:
+            # Where the tray cannot show messages nobody has seen it; keep it.
+            if not QSystemTrayIcon.supportsMessages():
+                return
+            trayIcon.showMessage(
+                "ActivityWatch",
+                text,
+                QSystemTrayIcon.MessageIcon.Information,
+                10000,
+            )
+            mark_seen()
+
+        # Defer until app.exec() is running so the platform tray backend is ready
+        # to display it.
+        QtCore.QTimer.singleShot(0, show_startup_notice)
 
     QApplication.setQuitOnLastWindowClosed(False)
 
