@@ -324,6 +324,18 @@ class TrayIcon(QSystemTrayIcon):
         cutoff = now - self.RESTART_WINDOW_SECONDS
         return sum(1 for t in timestamps if t > cutoff)
 
+    def _show_refusal(self) -> None:
+        self.showMessage(
+            "ActivityWatch is not recording",
+            f"The server on port {self.manager.foreign_server_port} could not be "
+            "confirmed as this account's; it may be another user's. Set another "
+            "port for this account in the aw-server and aw-client configs. If "
+            "you use that server on purpose, remove the server from "
+            "autostart_modules in the aw-qt config. Then restart ActivityWatch.",
+            QSystemTrayIcon.MessageIcon.Warning,
+            15000,
+        )
+
     def _record_restart(self, module: Module) -> None:
         """Record a restart timestamp for this copy and prune old entries."""
         now = time.monotonic()
@@ -486,6 +498,12 @@ class TrayIcon(QSystemTrayIcon):
         if self._notify_action is None:
             return
         checked = self._notify_action.isChecked()
+        if self.manager.foreign_server_port is not None:
+            # The server was refused as another user's: writing this choice
+            # would change their aw-notify settings, and aw-notify is blocked.
+            self._notify_action.setChecked(not checked)
+            self._show_refusal()
+            return
         self._notify_generation += 1
         # Hold _notify_lock so the autostart background thread cannot claim a
         # second aw-notify instance between this write and the start/stop
@@ -800,7 +818,10 @@ class TrayIcon(QSystemTrayIcon):
                 self._record_restart(module)
                 try:
                     if not self.manager.restart(module):
-                        return  # Shutdown cancelled this restart.
+                        # Shutdown cancelled this restart, or it was refused.
+                        if self.manager.foreign_server_port is not None:
+                            self._show_refusal()
+                        return
                 except Exception as exc:
                     # restart() already cleared `started`, so later polls will
                     # not see this module again. Report it now, don't drop it.
@@ -847,6 +868,9 @@ class TrayIcon(QSystemTrayIcon):
         enabled = self.manager.toggle(module)
         # Reset auto-restart timestamps for only the manually toggled copy.
         self._restart_timestamps.pop(module, None)
+        if enabled is None:
+            self._show_refusal()
+            return
         if not self.persist_toggles:
             return
         if self.manager.resolve(module.name) is not module:
@@ -1067,6 +1091,8 @@ def run(
         persist_toggles=persist_toggles,
     )
     trayIcon.show()
+    if manager.foreign_server_port is not None:
+        trayIcon._show_refusal()
 
     # Re-apply tooltip after show() to ensure it registers with the
     # platform's system tray backend.  On Windows 11 the tooltip can

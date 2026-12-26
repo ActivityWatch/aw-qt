@@ -19,7 +19,7 @@ import aw_core
 import aw_core.dirs
 import platformdirs
 
-from .config import child_environment
+from .config import SERVER_MODULES, child_environment
 from .wayland import WAYLAND_WATCHER  # noqa: F401 - retained for existing imports
 from .wayland import (
     WAYLAND_WATCHERS,
@@ -427,6 +427,67 @@ class _DashboardInfoSocket:
         return io.BufferedReader(_DashboardInfoReader(self.sock, self.deadline))
 
 
+def _server_data_roots(appname: str) -> Set[Path]:
+    """Every per-user data root an aw-server could use for ``appname``.
+
+    aw-core (Python aw-server) uses platformdirs with the default app author;
+    aw-server-rust uses ``%LOCALAPPDATA%\\<appname>`` on Windows, and v0.14.0
+    misplaced it under roaming ``%APPDATA%``. On Linux/macOS these coincide.
+    """
+    return {
+        Path(platformdirs.user_data_dir(appname)),
+        Path(platformdirs.user_data_dir(appname, appauthor=False)),
+        Path(platformdirs.user_data_dir(appname, appauthor=False, roaming=True)),
+    }
+
+
+def _local_server_device_ids(profile: str) -> Set[str]:
+    """``device_id``s of this user's own server datastores for ``profile``.
+
+    Read-only: unlike aw_core.dirs.get_data_dir() this never creates
+    directories, so probing does not leave empty datastores behind.
+    """
+    from .config import _with_profile_env
+
+    with _with_profile_env(profile):
+        appname = aw_core.dirs._get_appname()
+    ids: Set[str] = set()
+    for root in _server_data_roots(appname):
+        for server in SERVER_MODULES:
+            try:
+                device_id = (root / server / "device_id").read_text().strip()
+            except (OSError, UnicodeDecodeError):
+                continue
+            if device_id:
+                ids.add(device_id)
+    return ids
+
+
+def _own_device_ids(testing: bool) -> Set[str]:
+    from .config import _spawn_env_lock
+    from .profile import profile_from_env
+
+    with _spawn_env_lock:
+        return _local_server_device_ids(profile_from_env(testing))
+
+
+def _listener_device_id(port: int, timeout: float = 5.0) -> Optional[str]:
+    """The ``device_id`` the server on ``port`` reports, or None if it can't be read.
+
+    Patient: an unreadable id refuses the server until aw-qt restarts, so a busy
+    server of our own must get time to answer.
+    """
+    try:
+        with urllib.request.urlopen(
+            f"http://localhost:{port}/api/0/info", timeout=timeout
+        ) as response:
+            info = json.loads(response.read(DASHBOARD_INFO_MAX_BYTES + 1))
+    except (OSError, ValueError, RecursionError, http.client.HTTPException):
+        return None
+    device_id = info.get("device_id") if isinstance(info, dict) else None
+    return (device_id.strip() or None) if isinstance(device_id, str) else None
+
+
 class Module:
     def __init__(self, name: str, path: Path, type: str) -> None:
         self.name = name
@@ -448,6 +509,9 @@ class Module:
         self._external_server_port: Optional[int] = None
         self._external_server_probe_cache: Optional[bool] = None
         self._external_server_probe_cache_at: float = 0.0
+        # Port refused as foreign or unverifiable. Never cleared: the refusal
+        # lasts until aw-qt restarts.
+        self.foreign_server_port: Optional[int] = None
 
     def __hash__(self) -> int:
         return hash((self.name, self.path))
@@ -508,6 +572,24 @@ class Module:
                 return True
         except (urllib.error.URLError, OSError):
             return False
+
+    def _refusal_reason(self, port: int, testing: bool) -> Optional[str]:
+        """Why the server already running on ``port`` must not be used, if so.
+
+        A listener that reports no readable ``device_id`` proves nothing, so it
+        is refused too. Without a local datastore (first run, or a server with
+        its data elsewhere) there is nothing to compare.
+        """
+        local_ids = _own_device_ids(testing)
+        if not local_ids:
+            return None
+        listener_id = _listener_device_id(port)
+        if listener_id in local_ids:
+            return None
+        return (
+            f"it serves another datastore (device_id {listener_id}, this user's "
+            f"is {', '.join(sorted(local_ids))}), possibly another user's"
+        )
 
     def _probe_external_server_cached(self, testing: bool, max_age: float = 1.0) -> bool:
         now = monotonic()
@@ -602,6 +684,20 @@ class Module:
         # when aw-server is managed externally (e.g. via systemd or Docker).
         if self._probe_external_server(testing, timeout=1.0):
             port = self._external_server_port
+            # Adopting another datastore's server would send this user's watcher
+            # data into it (ActivityWatch/activitywatch#75).
+            reason = self._refusal_reason(port, testing) if port is not None else None
+            if reason:
+                with launch_guard() if launch_guard else nullcontext(True) as allowed:
+                    if allowed:
+                        logger.error(
+                            f"{self.name}: not using the server on port {port}: "
+                            f"{reason}. Dependent modules stay stopped until "
+                            "aw-qt restarts."
+                        )
+                        self.foreign_server_port = port
+                        self.dashboard_endpoint = None
+                return
             logger.info(
                 f"{self.name}: server already running on port {port}, "
                 "using existing instance instead of starting a new one"
@@ -891,6 +987,37 @@ class Manager:
             return system[0]
         return None
 
+    @property
+    def foreign_server_port(self) -> Optional[int]:
+        """A refused server port, if any. Set until aw-qt restarts."""
+        return next(
+            (
+                m.foreign_server_port
+                for m in self.modules
+                if m.foreign_server_port is not None
+            ),
+            None,
+        )
+
+    def _start_blocked(self, module: Module) -> bool:
+        # Watchers post to their own aw-client port, which aw-qt does not know,
+        # so any refusal blocks every dependent and the refused server itself.
+        if self.foreign_server_port is None:
+            return False
+        return (
+            module.name not in SERVER_MODULES
+            or module.foreign_server_port is not None
+        )
+
+    def _stop_refused_dependents(self) -> None:
+        # Caller holds _notify_lock.
+        if self.foreign_server_port is None:
+            return
+        self._pending_autostart.clear()
+        for module in self.modules:
+            if module.name not in SERVER_MODULES and module.started:
+                module.stop()
+
     def _take_start_locked(self, module_name: str) -> Optional[Tuple[Module, object]]:
         """Claim ``module_name`` for spawn. Caller holds ``_notify_lock``.
 
@@ -922,6 +1049,13 @@ class Manager:
         with self._notify_lock:
             if self._starting.get(module.name) is not request or self._shutting_down:
                 return
+            if self._start_blocked(module):
+                logger.error(
+                    f"Not starting {module.name}: server port "
+                    f"{self.foreign_server_port} was refused"
+                )
+                self._starting.pop(module.name, None)
+                return
 
         @contextmanager
         def launch_guard():
@@ -932,6 +1066,7 @@ class Manager:
                 allowed = (
                     not self._shutting_down
                     and self._starting.get(module.name) is request
+                    and not self._start_blocked(module)
                 )
                 try:
                     yield allowed
@@ -950,6 +1085,7 @@ class Manager:
             with self._notify_lock:
                 if self._starting.get(module.name) is request:
                     self._starting.pop(module.name, None)
+                self._stop_refused_dependents()
 
     def start(self, module_name: str) -> None:
         with self._notify_lock:
@@ -993,8 +1129,12 @@ class Manager:
         self._spawn_claimed((module, request))
         return module.started
 
-    def toggle(self, module: Module) -> bool:
-        """Apply a tray choice to the selected copy, cancelling deferred startup."""
+    def toggle(self, module: Module) -> Optional[bool]:
+        """Apply a tray choice to the selected copy, cancelling deferred startup.
+
+        Returns the new started state, or None when a start was refused because
+        of a datastore refusal: the user did not choose to disable the module.
+        """
         with self._notify_lock:
             self._pending_autostart.pop(module.name, None)
             if self._shutting_down:
@@ -1004,6 +1144,13 @@ class Manager:
                 # external-listener cache and enter Start under this lock.
                 module.stop()
                 return False
+            if self._start_blocked(module):
+                if module.started:
+                    # A crashed module is unticked in the menu, so this click
+                    # asked to start it, not to disable it. Reap the dead
+                    # process, but report a refusal so nothing is persisted.
+                    module.stop()
+                return None
             # Tray starts run synchronously, so a preparing claim belongs to
             # background startup, not a previous click. Replace it with this
             # explicit Start choice; the stale worker's guard will reject it.
@@ -1013,6 +1160,8 @@ class Manager:
             request = (module, object())
             self._starting[module.name] = request
         self._spawn_claimed((module, request))
+        if not module.started and self._start_blocked(module):
+            return None
         return module.started
 
     def autostart(
