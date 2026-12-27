@@ -616,7 +616,14 @@ class Module:
             return None
         return host, port
 
-    def _probe_external_server(self, testing: bool, timeout: float = 0.2) -> bool:
+    def _probe_external_server(
+        self, testing: bool, timeout: float = 0.2, busy_is_alive: bool = False
+    ) -> bool:
+        """Whether a server answers on the port.
+
+        With ``busy_is_alive``, one that takes the request but doesn't reply in
+        time counts too: slow, not gone. A stopped server refuses the connection.
+        """
         # Reprobe an adopted endpoint without config/environment lookup: callers
         # such as Manager.start may hold _notify_lock during is_alive().
         port = self._external_server_port if self._external_server else self._get_server_port(testing)
@@ -627,6 +634,10 @@ class Module:
             with _server_info(port, timeout):
                 self._external_server_port = port
                 return True
+        except _TIMED_OUT:
+            # It took the request but is slow. _server_info() raises a timeout
+            # while connecting as URLError instead.
+            return busy_is_alive
         except _NO_ANSWER:
             return False
 
@@ -671,7 +682,7 @@ class Module:
         ):
             return self._external_server_probe_cache
 
-        alive = self._probe_external_server(testing)
+        alive = self._probe_external_server(testing, busy_is_alive=True)
         self._external_server_probe_cache = alive
         self._external_server_probe_cache_at = now
         return alive
