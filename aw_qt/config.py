@@ -207,6 +207,10 @@ def _read_section_host(path: str, section: str) -> Optional[str]:
         logger.warning("Failed to read %s: %s", path, e)
         return None
     section_data = config.get(section, {})
+    if not isinstance(section_data, Mapping):
+        # `server = "hostname"` is a key, not a section.
+        logger.warning("Invalid host in [%s] of %s: expected a table", section, path)
+        return None
     if "host" in section_data:
         return str(section_data["host"])
     return None
