@@ -1,6 +1,5 @@
 import os
 import select
-import sys
 
 
 def ensure_output_streams() -> None:
@@ -15,7 +14,7 @@ def ensure_output_streams() -> None:
         unusable = False
         try:
             os.write(fd, b"")
-            if sys.platform != "win32":
+            if hasattr(select, "poll"):  # not on Windows
                 poller = select.poll()
                 # A zero event mask still reports errors and hangups.
                 poller.register(fd, 0)
