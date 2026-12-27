@@ -357,9 +357,11 @@ def test_notify_save_failure_does_not_blame_a_starting_server(monkeypatch):
         action.trigger()
     shown = box_cls.return_value.setText.call_args.args[0]
     logged = log.error.call_args.args[0]
+    # The wording the old code used, which blamed a server that may only be starting.
     for text in (shown, logged):
-        assert "not answering" not in text
-        assert "still be starting" not in text
+        assert "Is aw-server running?" not in text
+        assert "is the server running?" not in text
+    assert "did not accept the change" in shown
     assert app is not None
 
 

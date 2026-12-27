@@ -295,7 +295,7 @@ def test_notify_item_waits_for_a_server_that_starts_late(app):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     with patch.object(TrayIcon, "_build_rootmenu"):
-        tray = TrayIcon(MagicMock(), QIcon(), port=port)
+        tray = TrayIcon(MagicMock(foreign_server_port=None), QIcon(), port=port)
     tray._notify_retry.setInterval(50)
     tray._notify_action = QAction(NOTIFY_ACTION_TEXT, tray)
     tray._notify_action.setCheckable(True)
