@@ -34,6 +34,10 @@ def _config_path(profile: str) -> Path:
         export_profile(DEFAULT_PROFILE)
 
 
+# Research Edition builds make aw-server-rust the default and run these tests on
+# the patched tree, so expect what the config says instead of naming a server.
+DEFAULT_SERVER = str(tomlkit.parse(default_config)["aw-qt"]["autostart_modules"][0])
+
 USER_CONFIG = """\
 # My ActivityWatch setup
 [aw-qt]
@@ -98,14 +102,14 @@ class TestSetModuleAutostart:
         for line in source.splitlines():
             assert line in out
         doc = tomlkit.parse(out)
-        assert doc["aw-qt"]["autostart_modules"] == ["aw-server", "aw-watcher-window"]
+        assert doc["aw-qt"]["autostart_modules"] == [DEFAULT_SERVER, "aw-watcher-window"]
         assert "autostart_modules" not in doc["aw-qt-testing"]
 
     def test_missing_section_is_created(self):
         out = set_module_autostart("# empty\n", "aw-qt", "aw-watcher-input", True)
         assert out.startswith("# empty\n")
         assert tomlkit.parse(out)["aw-qt"]["autostart_modules"] == [
-            "aw-server",
+            DEFAULT_SERVER,
             "aw-watcher-afk",
             "aw-watcher-window",
             "aw-watcher-input",
@@ -150,10 +154,10 @@ class TestPersistModuleAutostart:
         # AwQtSettings writes the commented-out defaults on first load.
         AwQtSettings()
         assert persist_module_autostart("aw-watcher-afk", False)
-        assert AwQtSettings().autostart_modules == ["aw-server", "aw-watcher-window"]
+        assert AwQtSettings().autostart_modules == [DEFAULT_SERVER, "aw-watcher-window"]
         assert persist_module_autostart("aw-watcher-afk", True)
         assert AwQtSettings().autostart_modules == [
-            "aw-server",
+            DEFAULT_SERVER,
             "aw-watcher-window",
             "aw-watcher-afk",
         ]
@@ -226,14 +230,14 @@ class TestProfileLocation:
         return AwQtSettings(profile=profile).autostart_modules
 
     def test_isolated_testing_writes_aw_qt_section_in_testing_root(self):
-        assert self._toggle_and_reload("testing") == ["aw-server", "aw-watcher-window"]
+        assert self._toggle_and_reload("testing") == [DEFAULT_SERVER, "aw-watcher-window"]
         path = _config_path("testing")
         assert "activitywatch-testing" in str(path)
         doc = tomlkit.parse(path.read_text())
-        assert doc["aw-qt"]["autostart_modules"] == ["aw-server", "aw-watcher-window"]
+        assert doc["aw-qt"]["autostart_modules"] == [DEFAULT_SERVER, "aw-watcher-window"]
         # The default profile is unaffected.
         assert AwQtSettings().autostart_modules == [
-            "aw-server",
+            DEFAULT_SERVER,
             "aw-watcher-afk",
             "aw-watcher-window",
         ]
@@ -266,10 +270,10 @@ class TestProfileLocation:
         ]
 
     def test_named_profile_writes_its_isolated_file(self):
-        assert self._toggle_and_reload("research") == ["aw-server", "aw-watcher-window"]
+        assert self._toggle_and_reload("research") == [DEFAULT_SERVER, "aw-watcher-window"]
         assert "activitywatch-research" in str(_config_path("research"))
         assert AwQtSettings().autostart_modules == [
-            "aw-server",
+            DEFAULT_SERVER,
             "aw-watcher-afk",
             "aw-watcher-window",
         ]
@@ -404,9 +408,9 @@ class TestTrayClick:
         with patch("aw_qt.manager._is_wayland", return_value=True):
             click(module)
             saved = AwQtSettings(profile).autostart_modules
-            assert _apply_wayland_substitutions(saved, {"aw-awatcher"}) == ["aw-server"]
+            assert _apply_wayland_substitutions(saved, {"aw-awatcher"}) == [DEFAULT_SERVER]
         assert AwQtSettings().autostart_modules == [
-            "aw-server", "aw-watcher-afk", "aw-watcher-window"
+            DEFAULT_SERVER, "aw-watcher-afk", "aw-watcher-window"
         ]
 
     def test_wayland_stop_on_x11_keeps_x11_watchers(self):
