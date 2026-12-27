@@ -180,3 +180,10 @@ class TestAwQtSettings:
         )
         settings = AwQtSettings(profile="research")
         assert settings.autostart_modules == ["aw-server"]
+
+
+def test_named_profile_does_not_create_the_shared_root(xdg_tmp):
+    """Pre-isolation lookups read the shared root; they must not create it."""
+    _read_server_port("research")
+    AwQtSettings(profile="research")
+    assert not (xdg_tmp / "config" / "activitywatch").exists()
