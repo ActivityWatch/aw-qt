@@ -30,7 +30,6 @@ def port():
 
         threading.Thread(target=serve, daemon=True).start()
         yield listener.getsockname()[1]
-        listener.shutdown(socket.SHUT_RDWR)
 
 
 def test_no_server_is_found(port):
