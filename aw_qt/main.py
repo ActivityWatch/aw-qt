@@ -9,7 +9,6 @@ import select
 import threading
 from pathlib import Path
 from typing import Callable, Optional, Sequence, Tuple
-from time import sleep
 
 import aw_core.dirs
 import click
@@ -375,15 +374,11 @@ def main(
         _interactive_cli(manager, startup_exit_requested)
         error_code = 0
     else:
-        # wait for signal to quit
-        if sys.platform == "win32":
-            # Windows doesn't support signals, so we just sleep until interrupted
-            try:
-                sleep(threading.TIMEOUT_MAX)
-            except KeyboardInterrupt:
-                pass
-        else:
-            signal.pause()
+        # Restart crashed modules until a signal to quit
+        try:
+            manager.supervise()
+        except KeyboardInterrupt:
+            pass  # Ctrl+C: stop the modules below
 
         error_code = 0
 
