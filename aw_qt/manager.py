@@ -20,6 +20,7 @@ import aw_core.dirs
 import platformdirs
 
 from .config import SERVER_MODULES, child_environment
+from .output import ensure_output_streams
 from .wayland import WAYLAND_WATCHER  # noqa: F401 - retained for existing imports
 from .wayland import (
     WAYLAND_WATCHERS,
@@ -768,6 +769,8 @@ class Module:
         with launch_guard() if launch_guard else nullcontext(True) as allowed:
             if not allowed:
                 return
+            # The terminal aw-qt was started from may be closed by now.
+            ensure_output_streams()
             self._process = subprocess.Popen(
                 exec_cmd,
                 universal_newlines=True,
