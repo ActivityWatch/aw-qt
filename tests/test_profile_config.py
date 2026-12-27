@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from aw_core import dirs
-from aw_qt.config import AwQtSettings, _read_server_port
+from aw_qt.config import AwQtSettings, _read_aw_server_host, _read_server_port
 from aw_qt.profile import DEFAULT_PROFILE, export_profile
 
 
@@ -123,6 +123,15 @@ def test_malformed_python_server_port_falls_back_to_default(xdg_tmp, contents, c
     config_path.write_text(contents)
     assert _read_server_port("default", ["aw-server"]) == 5600
     assert f"Invalid port in [server] of {config_path}" in caplog.text
+
+
+def test_malformed_python_server_host_is_ignored(xdg_tmp, caplog):
+    # The tray asks for the host in a timer, where an exception ends aw-qt.
+    server_dir = _module_config_dir(DEFAULT_PROFILE, "aw-server")
+    config_path = server_dir / "aw-server.toml"
+    config_path.write_text('server = "hostname"\n')
+    assert _read_aw_server_host(DEFAULT_PROFILE) is None
+    assert f"Invalid host in [server] of {config_path}" in caplog.text
 
 
 class TestAwQtSettings:
