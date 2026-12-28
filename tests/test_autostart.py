@@ -809,6 +809,9 @@ class TestWindowsRegistry:
                 data = bytes([first_byte]) + bytes(11)
                 set_value(f"{approved}\\{kind}", value, winreg.REG_BINARY, data)
 
+        # Otherwise nothing is taken over, whatever aw-tauri's switches say
+        assert autostart._windows_starts_at_login()
+
         switch(3)
         assert not autostart.take_over_from_tauri()
         assert (tmp_path / lnk).exists()

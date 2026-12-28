@@ -662,7 +662,7 @@ def _windows_starts_at_login() -> bool:
     """Whether one of aw-qt's own entries is there and not switched off."""
     if (
         _is_default_profile()
-        and _windows_startup_shortcut() is not None
+        and _windows_startup_shortcut(WINDOWS_STARTUP_SHORTCUT_NAME) is not None
         and not _windows_switched_off("StartupFolder", WINDOWS_STARTUP_SHORTCUT_NAME)
     ):
         return True
