@@ -59,6 +59,9 @@ def child_environment() -> Dict[str, str]:
 
 _LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 
+# awatcher's own default. aw-qt passes --port only for another one.
+AWATCHER_DEFAULT_PORT = 5600
+
 
 def bypass_proxy_for_local_server(env: "MutableMapping[str, str]") -> None:
     """Reach the server on this computer although a proxy is set.
@@ -405,6 +408,69 @@ def _read_aw_server_host(profile: str) -> Optional[str]:
         )
         return _read_section_host(shared_path, f"server-{profile}")
     return None
+
+
+def _read_aw_server_api_key(profile: str) -> Optional[str]:
+    """Read ``api_key`` from aw-server (Python) config, None if not set."""
+    with _with_profile_env(profile):
+        config_path = os.path.join(dirs.get_config_dir("aw-server"), "aw-server.toml")
+        legacy_testing = _using_legacy_testing_root()
+    section = f"server-{TESTING_PROFILE}" if legacy_testing else "server"
+    auth = (_raw_toml_section(config_path, section) or {}).get("auth")
+    key = auth.get("api_key") if isinstance(auth, Mapping) else None
+    # aw-server ignores a key that is not a string, too.
+    return str(key) if isinstance(key, str) and key else None
+
+
+def _read_server_rust_api_key(profile: str) -> Optional[str]:
+    """Read ``api_key`` from aw-server-rust config, None if not set."""
+    with _with_profile_env(profile):
+        config_dir = dirs.get_config_dir("aw-server-rust")
+        legacy_testing = _using_legacy_testing_root()
+    filename = f"config-{TESTING_PROFILE}.toml" if legacy_testing else "config.toml"
+    auth = _raw_toml_section(os.path.join(config_dir, filename), "auth") or {}
+    key = auth.get("api_key")
+    return str(key) if isinstance(key, str) and key else None
+
+
+def server_api_key(profile: str, port: int) -> Optional[str]:
+    """The API key of this profile's local server on ``port``, if it has one.
+
+    aw-server-rust's config comes first, as in aw-client. Unlike
+    ``dashboard_auth`` this does not care which address the server listens on:
+    awatcher reaches it on localhost.
+    """
+    default_port = 5666 if is_testing(profile) else 5600
+    key = None
+    if (_read_server_rust_port(profile) or default_port) == port:
+        key = _read_server_rust_api_key(profile)
+    if key is None and (_read_aw_server_port(profile) or default_port) == port:
+        key = _read_aw_server_api_key(profile)
+    return key
+
+
+def awatcher_api_key(profile: str, port: int) -> Optional[str]:
+    """The key aw-awatcher needs from us to record into our server on ``port``.
+
+    awatcher itself only looks into the config of the default aw-server-rust.
+    A key we hand over wins over awatcher's own config, so there is none if the
+    user gave it a key, or if it reports to another computer or another port.
+    """
+    if os.environ.get("AW_API_KEY"):
+        return None
+    config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    own = (
+        _raw_toml_section(os.path.join(config_home, "awatcher", "config.toml"), "server")
+        or {}
+    )
+    if own.get("api-key") or own.get("api_key"):
+        return None
+    if str(own.get("host", "localhost")) not in _LOCAL_HOSTS:
+        return None
+    # aw-qt passes --port, which wins over the config, only for other ports.
+    if port == AWATCHER_DEFAULT_PORT and str(own.get("port", port)) != str(port):
+        return None
+    return server_api_key(profile, port)
 
 
 def _read_server_port(
