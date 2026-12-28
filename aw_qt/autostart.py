@@ -680,9 +680,8 @@ def _windows_release_tauri() -> bool:
         return False
     released = False
     name = _tauri_entry_name()
-    if _windows_run_value(name) is not None and not _windows_switched_off("Run", name):
-        _windows_delete_run_value(name)
-        released = True
+    # The shortcut is the removal that can fail (a locked file), so it goes first:
+    # if it does, aw-tauri's Run value is still untouched and nothing was half done.
     # The installer's shortcut belongs to the default profile
     if _is_default_profile():
         shortcut = TAURI_STARTUP_SHORTCUT_NAME
@@ -691,6 +690,9 @@ def _windows_release_tauri() -> bool:
         ) is not None and not _windows_switched_off("StartupFolder", shortcut):
             _windows_delete_startup_shortcut(shortcut)
             released = True
+    if _windows_run_value(name) is not None and not _windows_switched_off("Run", name):
+        _windows_delete_run_value(name)
+        released = True
     return released
 
 

@@ -753,6 +753,17 @@ class TestTakeOverFromTauriOnWindows:
         assert autostart.take_over_from_tauri()
         assert "aw-tauri" not in self.run
 
+    def test_locked_shortcut_leaves_tauri_entries_as_they_were(self, monkeypatch):
+        self.run["ActivityWatch"] = "aw-qt.exe"
+        (self.startup / autostart.TAURI_STARTUP_SHORTCUT_NAME).write_text("lnk")
+
+        def locked(name=autostart.WINDOWS_STARTUP_SHORTCUT_NAME):
+            raise autostart.AutostartError(f"Could not remove {name}: locked")
+
+        monkeypatch.setattr(autostart, "_windows_delete_startup_shortcut", locked)
+        assert not autostart.take_over_from_tauri()
+        assert "aw-tauri" in self.run
+
     def test_keeps_tauri_when_our_run_value_is_switched_off(self):
         self.off.add(("Run", "ActivityWatch"))
         self._first_run()
