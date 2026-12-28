@@ -550,8 +550,8 @@ class TrayIcon(QSystemTrayIcon):
                     title = "ActivityWatch (Tauri) no longer starts at login"
                     text = (
                         "This app starts at login instead. With both, your time "
-                        "would be counted twice. To go back, turn on "
-                        '"Start at login" in the Tauri app.'
+                        "would be counted twice. To go back, turn off "
+                        '\"Start at login\" here and turn it on in the Tauri app.'
                     )
                     if QSystemTrayIcon.supportsMessages():
                         self.showMessage(

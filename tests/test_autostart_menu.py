@@ -196,4 +196,7 @@ def test_menu_action_opens_real_notice_without_balloon_support(app, tray):
         balloon.assert_not_called()
         assert len(notices) == 1
         assert notices[0][0] == "ActivityWatch (Tauri) no longer starts at login"
-        assert '"Start at login" in the Tauri app' in notices[0][1]
+        assert (
+            'turn off "Start at login" here and turn it on in the Tauri app'
+            in notices[0][1]
+        )
