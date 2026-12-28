@@ -1,4 +1,5 @@
 import atexit
+import http.client
 import json
 import logging
 import os
@@ -197,14 +198,16 @@ def _has_apibrowser(root_url: str) -> bool:
 
     Asks for the page itself, since the tray can have adopted a server it didn't start.
     """
+    # Past any proxy, like the browser: a proxy would look for its own localhost
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(root_url + "/api/", timeout=1):
+        with opener.open(root_url + "/api/", timeout=1):
             return True
     except urllib.error.HTTPError as e:
         # aw-server-rust answers 401 instead of 404 when it has an API key
         return e.code not in (401, 404)
-    except (OSError, ValueError):
-        # Not running, or busy: let the browser show what is wrong
+    except (OSError, ValueError, http.client.HTTPException):
+        # Not running, busy, or not a web server: let the browser show what is wrong
         return True
 
 
