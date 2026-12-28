@@ -959,3 +959,49 @@ def test_linux_detection_ignores_host_systemd(fake_home, monkeypatch):
     with patch.object(autostart.subprocess, "run", REAL_SUBPROCESS_RUN):
         assert autostart._linux_systemd_unit_is_enabled()
     assert not autostart._linux_systemd_unit_is_enabled()
+
+
+@pytest.mark.parametrize("profile", [None, "research"])
+def test_first_run_marker_failure_keeps_tauri_entry(
+    fake_home, tmp_path, monkeypatch, profile
+):
+    """The default-on startup path must persist its decision before taking over."""
+    if profile:
+        monkeypatch.setenv("AW_PROFILE", profile)
+    backend = autostart._get_backend("linux")
+    monkeypatch.setattr(autostart, "_get_backend", lambda platform_name=None: backend)
+    data_dir = tmp_path / "data"
+    marker = data_dir / autostart._first_run_marker_name()
+    tauri = (
+        fake_home
+        / ".config"
+        / "autostart"
+        / f"aw-tauri{autostart._profile_suffix()}.desktop"
+    )
+    tauri.parent.mkdir(parents=True)
+    tauri.write_text("[Desktop Entry]\nHidden=false\n")
+    write = autostart._write_text_atomic
+
+    def fail_marker(path, contents):
+        if path == marker:
+            raise PermissionError("marker directory is read-only")
+        write(path, contents)
+
+    with (
+        patch("aw_core.dirs.get_data_dir", return_value=str(data_dir)),
+        patch.object(autostart, "_write_text_atomic", side_effect=fail_marker),
+    ):
+        for _ in range(2):
+            autostart.ensure_enabled_on_first_run()
+            assert tauri.exists()
+            assert not marker.exists()
+
+    # Once recording succeeds the entry is taken over only once. Turning
+    # Tauri back on afterwards must survive the next default-on startup.
+    with patch("aw_core.dirs.get_data_dir", return_value=str(data_dir)):
+        autostart.ensure_enabled_on_first_run()
+        assert marker.exists()
+        assert not tauri.exists()
+        tauri.write_text("[Desktop Entry]\nHidden=false\n")
+        autostart.ensure_enabled_on_first_run()
+        assert tauri.exists()

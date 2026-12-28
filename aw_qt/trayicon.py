@@ -547,14 +547,22 @@ class TrayIcon(QSystemTrayIcon):
             if checked:
                 autostart.enable()
                 if autostart.take_over_from_tauri():
-                    self.showMessage(
-                        "ActivityWatch (Tauri) no longer starts at login",
+                    title = "ActivityWatch (Tauri) no longer starts at login"
+                    text = (
                         "This app starts at login instead. With both, your time "
                         "would be counted twice. To go back, turn on "
-                        '"Start at login" in the Tauri app.',
-                        QSystemTrayIcon.MessageIcon.Information,
-                        10000,
+                        '"Start at login" in the Tauri app.'
                     )
+                    if QSystemTrayIcon.supportsMessages():
+                        self.showMessage(
+                            title, text, QSystemTrayIcon.MessageIcon.Information, 10000
+                        )
+                    else:
+                        box = QMessageBox(self._parent)
+                        box.setIcon(QMessageBox.Icon.Information)
+                        box.setWindowTitle(title)
+                        box.setText(text)
+                        box.exec()
             else:
                 autostart.disable()
         except autostart.AutostartError as e:

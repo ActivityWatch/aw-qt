@@ -846,6 +846,14 @@ def ensure_enabled_on_first_run() -> None:
             f"Could not enable autostart on first run (will retry next launch): {e}"
         )
         return
+    # Persist the one-time decision before changing another app's login entry.
+    # If this fails, retrying must leave a user's Tauri preference alone.
+    try:
+        _write_text_atomic(marker, "start-at-login was enabled on first run\n")
+    except OSError as e:
+        logger.warning(
+            f"Could not record first-run autostart (leaving Tauri unchanged): {e}"
+        )
+        return
     take_over_from_tauri()
-    _write_text_atomic(marker, "start-at-login was enabled on first run\n")
     logger.info("Enabled start-at-login on first run")
