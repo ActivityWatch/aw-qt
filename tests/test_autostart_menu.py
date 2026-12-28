@@ -5,6 +5,10 @@ is-enabled`, which may take seconds (up to its 5 s timeout) when the user
 manager is slow or absent (ActivityWatch/aw-qt#158, item 3).
 """
 
+import os
+import subprocess
+import sys
+import textwrap
 import threading
 import time
 from unittest.mock import MagicMock, patch
@@ -139,6 +143,46 @@ def test_toggle_does_not_block_the_event_loop(app, tray):
             lambda: tray._autostart_action.isEnabled()
             and not tray._autostart_probe_running,
         )
+
+
+def test_quitting_during_toggle_still_saves_the_change(tmp_path):
+    """Quit straight after the click must not drop a change behind a slow systemctl."""
+    saved = tmp_path / "saved"
+    script = textwrap.dedent(
+        """
+        import sys, time
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+        from PyQt6 import QtCore
+        from PyQt6.QtGui import QAction, QIcon
+        from PyQt6.QtWidgets import QApplication
+        from aw_qt import trayicon
+
+        def slow_enable():
+            time.sleep(1)
+            Path(sys.argv[1]).write_text("enabled")
+
+        trayicon.autostart.enable = slow_enable
+        app = QApplication([])
+        with patch.object(trayicon.TrayIcon, "_build_rootmenu"):
+            tray = trayicon.TrayIcon(MagicMock(), QIcon(), port=1)
+        tray._autostart_action = QAction("Start at login", tray)
+        tray._autostart_action.setCheckable(True)
+        tray._autostart_action.setChecked(True)
+        QtCore.QTimer.singleShot(0, tray._on_autostart_toggled)
+        QtCore.QTimer.singleShot(50, lambda: trayicon.exit(MagicMock()))
+        sys.exit(app.exec())
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(saved)],
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert saved.read_text() == "enabled"
 
 
 def test_menu_reopened_during_toggle_does_not_reenable_the_item(app, tray):

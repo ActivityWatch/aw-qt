@@ -573,8 +573,9 @@ class TrayIcon(QSystemTrayIcon):
             except RuntimeError:
                 pass  # tray already deleted
 
+        # Not a daemon: quitting right after the click must still save the change.
         threading.Thread(
-            target=apply_change, name="autostart-toggle", daemon=True
+            target=apply_change, name="autostart-toggle", daemon=False
         ).start()
 
     def _apply_autostart_toggle(self, checked: bool, error: str) -> None:
