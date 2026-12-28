@@ -271,6 +271,8 @@ class TrayIcon(QSystemTrayIcon):
 
     # (probe sequence number, enabled), emitted from the autostart probe thread
     _autostart_probed = QtCore.pyqtSignal(int, bool)
+    # (enable_requested, error text), emitted from the autostart toggle thread
+    _autostart_toggle_finished = QtCore.pyqtSignal(bool, str)
 
     def __init__(
         self,
@@ -299,6 +301,7 @@ class TrayIcon(QSystemTrayIcon):
         self._autostart_probe_seq = 0
         self._autostart_probe_running = False
         self._autostart_probed.connect(self._apply_autostart_probe)
+        self._autostart_toggle_finished.connect(self._apply_autostart_toggle)
         self._notify_action: Optional[QAction] = None
         self._support_action: Optional[QAction] = None
         self._gnome_action: Optional[QAction] = None
@@ -538,24 +541,50 @@ class TrayIcon(QSystemTrayIcon):
         self._refresh_notify_action()
 
     def _on_autostart_toggled(self) -> None:
-        """Enable/disable starting ActivityWatch at login."""
+        """Enable/disable starting ActivityWatch at login.
+
+        On Linux this can run `systemctl --user is-enabled` (up to its 5 s
+        timeout), so the change happens on a worker and comes back through
+        ``_autostart_toggle_finished``; the tray keeps painting meanwhile.
+        """
         if self._autostart_action is None:
             return
         # The action is checkable, so it already holds the state the user asked for
         checked = self._autostart_action.isChecked()
-        try:
-            if checked:
-                autostart.enable()
-            else:
-                autostart.disable()
-        except autostart.AutostartError as e:
-            logger.error(f"Failed to change autostart setting: {e}")
+        # Keep the stale state from being clicked again while the change runs.
+        self._autostart_action.setEnabled(False)
+
+        def apply_change() -> None:
+            error = ""
+            try:
+                if checked:
+                    autostart.enable()
+                else:
+                    autostart.disable()
+            except autostart.AutostartError as e:
+                error = str(e)
+            try:
+                self._autostart_toggle_finished.emit(checked, error)
+            except RuntimeError:
+                pass  # tray already deleted
+
+        threading.Thread(
+            target=apply_change, name="autostart-toggle", daemon=True
+        ).start()
+
+    def _apply_autostart_toggle(self, checked: bool, error: str) -> None:
+        """Show a failed change and always re-read the real state."""
+        if self._autostart_action is None:
+            return
+        if error:
+            logger.error(f"Failed to change autostart setting: {error}")
             box = QMessageBox(self._parent)
             box.setIcon(QMessageBox.Icon.Warning)
             action = "enable" if checked else "disable"
             box.setText(f"Could not {action} starting ActivityWatch at login.")
-            box.setDetailedText(str(e))
+            box.setDetailedText(error)
             box.show()
+        self._autostart_action.setEnabled(True)
         # Always reflect the real state, the toggle may have failed
         self._refresh_autostart_action(force=True)
 

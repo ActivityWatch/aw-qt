@@ -106,6 +106,36 @@ def test_reopening_menu_during_probe_does_not_pile_up_probes(app, tray):
         spin_until(app, tray._autostart_action.isChecked)
 
 
+class SlowToggle:
+    """Stands in for `autostart.enable`, blocking until released."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.release = threading.Event()
+
+    def __call__(self) -> None:
+        self.calls += 1
+        self.release.wait(5)
+
+
+def test_toggle_does_not_block_the_event_loop(app, tray):
+    """A slow systemctl inside enable() must not freeze the tray (aw-qt#200 review)."""
+    slow = SlowToggle()
+    tray._autostart_action.setChecked(True)
+    with patch("aw_qt.trayicon.autostart.enable", slow), patch(
+        "aw_qt.trayicon.autostart.is_enabled", lambda: True
+    ):
+        started = time.monotonic()
+        tray._on_autostart_toggled()
+        elapsed = time.monotonic() - started
+        # The call returned while enable() is still blocked.
+        assert elapsed < 1.0
+        assert not tray._autostart_action.isEnabled()
+        spin_until(app, lambda: slow.calls == 1)
+        slow.release.set()
+        spin_until(app, tray._autostart_action.isEnabled)
+
+
 def test_toggle_during_probe_wins_over_stale_result(app, tray):
     received = []
     tray._autostart_probed.connect(
@@ -125,7 +155,7 @@ def test_toggle_during_probe_wins_over_stale_result(app, tray):
         "aw_qt.trayicon.autostart.enable"
     ) as enable:
         tray._on_autostart_toggled()
-        enable.assert_called_once()
+        spin_until(app, lambda: enable.called)
         spin_until(app, lambda: not tray._autostart_probe_running)
         assert tray._autostart_action.isChecked()
         # Let the stale probe finish after the fresh one was applied, and

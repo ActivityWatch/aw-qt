@@ -348,6 +348,10 @@ def _linux_enable() -> None:
     if _linux_systemd_unit_is_enabled():
         # The systemd user unit already starts aw-qt at login. An XDG entry on
         # top of it would start a second copy, which the instance lock kills.
+        # A leftover user entry or Hidden=true override from an earlier XDG
+        # install would still mask the unit in _linux_is_enabled() and leave
+        # the tray toggle stuck unchecked, so clear it.
+        _remove_file(_linux_desktop_path())
         logger.info(
             "Autostart already enabled by systemd user unit %s",
             _linux_systemd_unit_name(),

@@ -391,6 +391,16 @@ class TestLinuxBackend:
             autostart._linux_enable()
         assert not autostart._linux_desktop_path().exists()
 
+    def test_enable_clears_stale_hidden_override_when_unit_enabled(self, fake_home):
+        """A leftover Hidden=true file must not leave the toggle stuck unchecked."""
+        autostart._linux_desktop_path().parent.mkdir(parents=True, exist_ok=True)
+        autostart._linux_desktop_path().write_text(
+            "[Desktop Entry]\nHidden=true\n", encoding="utf-8"
+        )
+        with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
+            autostart._linux_enable()
+            assert autostart.is_enabled()
+
     def test_disable_raises_when_systemd_unit_enabled(self, fake_home):
         """Disabling a unit-managed start must explain itself instead of no-oping."""
         with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
