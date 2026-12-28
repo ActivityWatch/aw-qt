@@ -155,7 +155,6 @@ def test_menu_reopened_during_toggle_does_not_reenable_the_item(app, tray):
 
     slow = SlowToggle()
     fresh = SlowProbe(True)
-    fresh.release.set()
     tray._autostart_action.setChecked(True)
     with patch("aw_qt.trayicon.autostart.enable", slow), patch(
         "aw_qt.trayicon.autostart.is_enabled", fresh
@@ -171,6 +170,10 @@ def test_menu_reopened_during_toggle_does_not_reenable_the_item(app, tray):
         assert tray._autostart_action.isChecked()
 
         slow.release.set()
+        # Done, but not confirmed: still nothing to click.
+        spin_until(app, lambda: fresh.calls == 1)
+        assert not tray._autostart_action.isEnabled()
+        fresh.release.set()
         spin_until(
             app,
             lambda: tray._autostart_action.isEnabled()

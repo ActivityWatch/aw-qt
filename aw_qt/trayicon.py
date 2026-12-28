@@ -590,8 +590,8 @@ class TrayIcon(QSystemTrayIcon):
             box.setText(f"Could not {action} starting ActivityWatch at login.")
             box.setDetailedText(error)
             box.show()
-        self._autostart_action.setEnabled(True)
-        # Always reflect the real state, the toggle may have failed
+        # Always reflect the real state, the toggle may have failed. The item
+        # still shows what was asked for, so it stays disabled until the probe lands.
         self._refresh_autostart_action(force=True)
 
     def _open_dashboard(self) -> None:
