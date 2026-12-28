@@ -384,15 +384,57 @@ def test_failed_auto_restart_keeps_status_check_scheduled():
         check_status()
 
         single_shot.assert_called_once_with(5000, check_status)
-        # stop() cleared `started`, so no later poll sees this module: the
-        # failed relaunch must be reported now and still use up an attempt.
+        # The failed relaunch uses up an attempt; the next polls use the others
+        # before the dialog, although stop() cleared `started`.
         assert module.started is False
+        assert tray._recent_restart_count(module) == 1
+        check_status()
+        box.return_value.show.assert_not_called()
+        check_status()
         box.return_value.show.assert_called_once_with()
         assert "Exec format error" in box.return_value.setInformativeText.call_args.args[0]
         box.return_value.setAttribute.assert_called_once_with(
             QtCore.Qt.WidgetAttribute.WA_DeleteOnClose
         )
-        assert tray._recent_restart_count(module) == 1
+        assert module.start.call_count == TrayIcon.MAX_AUTO_RESTARTS
+        check_status()  # given up: left alone until the next try is due
+        assert module.start.call_count == TrayIcon.MAX_AUTO_RESTARTS
+
+
+@pytest.mark.parametrize("choice", [None, "start and stop", "stop", "other copy"])
+def test_failed_auto_restart_is_tried_again_at_the_next_check(choice):
+    # E.g. an upgrade was replacing the program when the module crashed.
+    module, _ = make_module("aw-watcher-afk", 1)
+    manager = make_manager(module)
+    tray = make_tray(module, manager)
+
+    with ExitStack() as stack:
+        single_shot = enter_tray_patches(stack, module)
+        launch = module.start.side_effect
+        module.start.side_effect = FileNotFoundError("being replaced")
+        box = stack.enter_context(patch("aw_qt.trayicon.QMessageBox"))
+        TrayIcon._build_rootmenu(tray)
+        check_status = scheduled_status_callback(single_shot)
+        check_status()
+        assert not module.started
+        module.start.side_effect = launch
+
+        if choice == "start and stop":
+            assert manager.toggle(module) is True
+            process = module._process
+            process.terminate.side_effect = lambda: setattr(process, "returncode", 0)
+            assert manager.toggle(module) is False
+        elif choice == "stop":
+            manager.stop(module.name)
+        elif choice == "other copy":
+            other, _ = make_module(module.name, None)
+            manager.modules.append(other)
+        module.start.reset_mock()
+        check_status()
+
+        assert module.started is (choice is None)
+        assert module.start.call_count == (1 if choice is None else 0)
+        box.return_value.show.assert_not_called()
 
 
 @pytest.mark.parametrize("failure", ["restart", "log", "decode", "dialog"])
@@ -447,7 +489,7 @@ def test_manual_restart_of_unlaunchable_module_reports_instead_of_raising():
     # still cannot launch, the error must be shown, not escape and abort aw-qt.
     module, _ = make_module("aw-watcher-afk", 1)
     manager = make_manager(module)
-    tray = make_tray(module, manager)
+    tray = make_tray(module, manager, timestamps={module: [time.monotonic()] * (TrayIcon.MAX_AUTO_RESTARTS - 1)})
 
     with ExitStack() as stack:
         single_shot = enter_tray_patches(stack, module)
@@ -540,7 +582,7 @@ def test_menu_refresh_isolates_status_errors_and_keeps_polling():
 def test_stale_restart_dialog_does_not_launch_another_copy(alive):
     module, _ = make_module("aw-watcher-afk", 1)
     manager = make_manager(module)
-    tray = make_tray(module, manager)
+    tray = make_tray(module, manager, timestamps={module: [time.monotonic()] * (TrayIcon.MAX_AUTO_RESTARTS - 1)})
     with ExitStack() as stack:
         single_shot = enter_tray_patches(stack, module)
         module.start.side_effect = OSError("missing executable")

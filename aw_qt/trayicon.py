@@ -856,12 +856,13 @@ class TrayIcon(QSystemTrayIcon):
                             self._show_refusal()
                         return
                 except Exception as exc:
-                    # restart() already cleared `started`, so later polls will
-                    # not see this module again. Report it now, don't drop it.
                     logger.exception(
                         f"Failed to auto-restart module {module.name}; trying it "
                         "again later (or use Restart or the Modules menu)"
                     )
+                    if recent + 1 < self.MAX_AUTO_RESTARTS:
+                        self.manager.retry_failed_restart(module)
+                        return
                     self.manager.give_up(module)
                     show_module_failed_dialog(module, launch_error=exc)
                     return

@@ -951,6 +951,8 @@ class Manager:
         self._status_errors: Set[Module] = set()
         # Given up modules, and when they were given up or last tried again
         self._given_up: Dict[Module, float] = {}
+        # Modules whose restart raised, to be tried again at the next check
+        self._failed_restarts: Set[Module] = set()
 
         self.discover_modules()
 
@@ -987,9 +989,12 @@ class Manager:
         return alive
 
     def get_unexpected_stops(self) -> List[Module]:
+        """Modules that crashed, or whose restart after a crash failed."""
+        running = {module.name for module in self.modules if module.started}
         return [
             module for module in self.modules
-            if module.started and self.get_module_status(module) is False
+            if (module.started and self.get_module_status(module) is False)
+            or (module in self._failed_restarts and module.name not in running)
         ]
 
     def resolve(self, module_name: str) -> Optional[Module]:
@@ -1163,6 +1168,13 @@ class Manager:
         if module.name not in SERVER_MODULES:
             self._given_up[module] = monotonic()
 
+    def retry_failed_restart(self, module: Module) -> None:
+        """Report a module whose restart raised as stopped at the next check too.
+
+        It is no longer marked started, so it would not be found otherwise.
+        """
+        self._failed_restarts.add(module)
+
     def failed_again(self, module: Module) -> bool:
         """Whether a stopped module was given up and crashed soon after a new try.
 
@@ -1170,6 +1182,7 @@ class Manager:
         One that ran longer than crashing modules do has recovered: this is a new
         crash, to be handled like any other.
         """
+        self._failed_restarts.discard(module)  # it is being handled now
         tried = self._given_up.pop(module, None)
         if (
             tried is None
@@ -1187,6 +1200,9 @@ class Manager:
         for module in list(self._given_up):
             if module.name == module_name:
                 self._given_up.pop(module, None)
+        for module in list(self._failed_restarts):
+            if module.name == module_name:
+                self._failed_restarts.discard(module)
 
     def retry_given_up(self) -> None:
         """Start modules again that were given up a while ago."""
@@ -1210,15 +1226,12 @@ class Manager:
         (code 0) is left alone.
         """
         restarts: Dict[Module, List[float]] = {}
-        # Launches that raised: no longer marked started, so not found as stopped
-        failed: List[Module] = []
         # A signal handler may run stop_all() during a restart below and return
         # here, so shutdown has to end the loop too.
         while not self._shutting_down:
             sleep(interval)
             self.retry_given_up()
-            stopped, failed = self.get_unexpected_stops() + failed, []
-            for module in stopped:
+            for module in self.get_unexpected_stops():
                 if self.failed_again(module):
                     continue
                 if module.exited_cleanly():
@@ -1245,7 +1258,7 @@ class Manager:
                     self.restart(module)
                 except Exception:
                     logger.exception(f"Failed to restart module {module.name}")
-                    failed.append(module)
+                    self.retry_failed_restart(module)
 
     def toggle(self, module: Module) -> Optional[bool]:
         """Apply a tray choice to the selected copy, cancelling deferred startup.
