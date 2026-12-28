@@ -626,9 +626,18 @@ def _macos_release_tauri() -> bool:
     # is installed there is what starts, so there is nothing to remove.
     if _is_default_profile():
         return False
+    import plistlib
+
     path = _home() / "Library" / "LaunchAgents" / f"{_tauri_entry_name()}.plist"
-    if not path.is_file():
+    try:
+        contents = path.read_bytes()
+    except FileNotFoundError:
         return False
+    try:
+        if plistlib.loads(contents).get("Disabled") is True:
+            return False
+    except Exception as e:
+        logger.debug(f"Could not parse {path}, treating it as active: {e}")
     _remove_file(path)
     return True
 
@@ -649,7 +658,25 @@ def _windows_switched_off(kind: str, name: str) -> bool:
     return False
 
 
+def _windows_starts_at_login() -> bool:
+    """Whether one of aw-qt's own entries is there and not switched off."""
+    if (
+        _is_default_profile()
+        and _windows_startup_shortcut() is not None
+        and not _windows_switched_off("StartupFolder", WINDOWS_STARTUP_SHORTCUT_NAME)
+    ):
+        return True
+    return _windows_run_value() is not None and not _windows_switched_off(
+        "Run", _windows_run_value_name()
+    )
+
+
 def _windows_release_tauri() -> bool:
+    # _windows_enable() does not undo Task Manager's switch. If aw-qt's entry is
+    # off there, removing aw-tauri's would leave neither app starting at login.
+    if not _windows_starts_at_login():
+        logger.info("aw-qt is switched off in Task Manager; keeping aw-tauri's entry")
+        return False
     released = False
     name = _tauri_entry_name()
     if _windows_run_value(name) is not None and not _windows_switched_off("Run", name):

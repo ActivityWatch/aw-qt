@@ -123,7 +123,9 @@ def test_toggle_during_probe_wins_over_stale_result(app, tray):
     tray._autostart_action.setChecked(True)  # Qt toggles before triggered
     with patch("aw_qt.trayicon.autostart.is_enabled", fresh), patch(
         "aw_qt.trayicon.autostart.enable"
-    ) as enable:
+    ) as enable, patch(
+        "aw_qt.trayicon.autostart.take_over_from_tauri", return_value=False
+    ):
         tray._on_autostart_toggled()
         enable.assert_called_once()
         spin_until(app, lambda: not tray._autostart_probe_running)

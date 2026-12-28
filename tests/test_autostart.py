@@ -690,51 +690,135 @@ class TestTakeOverFromTauri:
         assert autostart._macos_release_tauri()
         assert not entry.exists()
 
+    def test_macos_leaves_an_entry_that_is_switched_off(self, fake_home, monkeypatch):
+        import plistlib
+
+        monkeypatch.setenv("AW_PROFILE", "research")
+        entry = fake_home / "Library" / "LaunchAgents" / "aw-tauri-research.plist"
+        entry.parent.mkdir(parents=True)
+        entry.write_bytes(plistlib.dumps({"RunAtLoad": True, "Disabled": True}))
+        assert not autostart._macos_release_tauri()
+        entry.write_bytes(plistlib.dumps({"RunAtLoad": True, "Disabled": False}))
+        assert autostart._macos_release_tauri()
+
+
+class TestTakeOverFromTauriOnWindows:
+    """The Windows logic, with the registry and Task Manager's switches faked."""
+
+    @pytest.fixture(autouse=True)
+    def windows(self, monkeypatch, tmp_path):
+        self.run = {"aw-tauri": "aw-tauri.exe"}
+        self.off = set()
+        self.startup = tmp_path
+        monkeypatch.delenv("AW_PROFILE", raising=False)
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(autostart, "_command", lambda: ["aw-qt.exe"])
+        monkeypatch.setattr(autostart, "_windows_startup_dir", lambda: tmp_path)
+        monkeypatch.setattr(
+            autostart,
+            "_windows_run_value",
+            lambda name=None: self.run.get(name or autostart._windows_run_value_name()),
+        )
+        monkeypatch.setattr(
+            autostart,
+            "_windows_set_run_value",
+            lambda command: self.run.update(
+                {autostart._windows_run_value_name(): command}
+            ),
+        )
+        monkeypatch.setattr(
+            autostart, "_windows_delete_run_value", lambda name: self.run.pop(name)
+        )
+        monkeypatch.setattr(
+            autostart,
+            "_windows_switched_off",
+            lambda kind, name: (kind, name) in self.off,
+        )
+
+    def _first_run(self):
+        with patch("aw_core.dirs.get_data_dir", return_value=str(self.startup)):
+            autostart.ensure_enabled_on_first_run()
+
+    def test_first_run_takes_over(self):
+        self._first_run()
+        assert set(self.run) == {"ActivityWatch"}
+
+    def test_keeps_tauri_when_our_shortcut_is_switched_off(self):
+        (self.startup / "ActivityWatch.lnk").write_text("lnk")
+        self.off.add(("StartupFolder", "ActivityWatch.lnk"))
+        self._first_run()
+        assert "aw-tauri" in self.run
+
+        self.off.clear()
+        assert autostart.take_over_from_tauri()
+        assert "aw-tauri" not in self.run
+
+    def test_keeps_tauri_when_our_run_value_is_switched_off(self):
+        self.off.add(("Run", "ActivityWatch"))
+        self._first_run()
+        assert "ActivityWatch" in self.run
+        assert "aw-tauri" in self.run
+
 
 @pytest.mark.skipif(sys.platform != "win32", reason="needs the Windows registry")
-class TestTakeOverFromTauriOnWindows:
-    def test_run_value_and_shortcut(self, monkeypatch, tmp_path):
+class TestWindowsRegistry:
+    """The registry helpers, on values that only this test uses."""
+
+    NAME = "aw-qt-test-tauri"
+
+    @pytest.fixture
+    def set_value(self):
         import winreg
 
-        name = "aw-qt-test-tauri"
-        monkeypatch.delenv("AW_PROFILE", raising=False)
-        monkeypatch.setattr(autostart, "TAURI_APP_NAME", name)
-        monkeypatch.setattr(autostart, "TAURI_STARTUP_SHORTCUT_NAME", f"{name}.lnk")
-        monkeypatch.setattr(autostart, "_windows_startup_dir", lambda: tmp_path)
-        shortcut = tmp_path / f"{name}.lnk"
-        shortcut.write_text("lnk")
-        ours = tmp_path / autostart.WINDOWS_STARTUP_SHORTCUT_NAME
-        ours.write_text("lnk")
+        written = []
 
         def key(path):
             return winreg.CreateKeyEx(
                 winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_ALL_ACCESS
             )
 
-        approved = autostart.WINDOWS_STARTUP_APPROVED_KEY
-        switches = [
-            (f"{approved}\\Run", name),
-            (f"{approved}\\StartupFolder", f"{name}.lnk"),
-        ]
-        with key(autostart.WINDOWS_RUN_KEY) as run:
-            winreg.SetValueEx(run, name, 0, winreg.REG_SZ, "aw-tauri.exe")
-        try:
-            for path, value in switches:
-                with key(path) as switch:
-                    off = b"\x03" + bytes(11)
-                    winreg.SetValueEx(switch, value, 0, winreg.REG_BINARY, off)
-            assert not autostart.take_over_from_tauri()
-            assert shortcut.exists()
-            assert autostart._windows_run_value(name) is not None
-        finally:
-            for path, value in switches:
-                with key(path) as switch:
-                    winreg.DeleteValue(switch, value)
+        def set_value(path, name, kind, value):
+            written.append((path, name))
+            with key(path) as k:
+                winreg.SetValueEx(k, name, 0, kind, value)
 
+        yield set_value
+        for path, name in written:
+            with key(path) as k:
+                try:
+                    winreg.DeleteValue(k, name)
+                except FileNotFoundError:
+                    pass
+
+    def test_take_over(self, monkeypatch, tmp_path, set_value):
+        import winreg
+
+        name, lnk = self.NAME, f"{self.NAME}.lnk"
+        monkeypatch.delenv("AW_PROFILE", raising=False)
+        monkeypatch.setattr(autostart, "TAURI_APP_NAME", name)
+        monkeypatch.setattr(autostart, "TAURI_STARTUP_SHORTCUT_NAME", lnk)
+        monkeypatch.setattr(autostart, "WINDOWS_STARTUP_SHORTCUT_NAME", "ours.lnk")
+        monkeypatch.setattr(autostart, "_windows_startup_dir", lambda: tmp_path)
+        (tmp_path / lnk).write_text("lnk")
+        (tmp_path / "ours.lnk").write_text("lnk")
+        set_value(autostart.WINDOWS_RUN_KEY, name, winreg.REG_SZ, "aw-tauri.exe")
+
+        def switch(first_byte):
+            approved = autostart.WINDOWS_STARTUP_APPROVED_KEY
+            for kind, value in (("Run", name), ("StartupFolder", lnk)):
+                data = bytes([first_byte]) + bytes(11)
+                set_value(f"{approved}\\{kind}", value, winreg.REG_BINARY, data)
+
+        switch(3)
+        assert not autostart.take_over_from_tauri()
+        assert (tmp_path / lnk).exists()
+        assert autostart._windows_run_value(name) is not None
+
+        switch(2)
         assert autostart.take_over_from_tauri()
-        assert not shortcut.exists()
+        assert not (tmp_path / lnk).exists()
         assert autostart._windows_run_value(name) is None
-        assert ours.exists()
+        assert (tmp_path / "ours.lnk").exists()
 
 
 class TestCommand:
@@ -767,7 +851,10 @@ class TestFirstRunEnable:
 
     @pytest.fixture
     def data_dir(self, tmp_path):
-        with patch("aw_core.dirs.get_data_dir", return_value=str(tmp_path)):
+        # The takeover would delete a real aw-tauri entry of whoever runs this
+        with patch("aw_core.dirs.get_data_dir", return_value=str(tmp_path)), patch(
+            "aw_qt.autostart.take_over_from_tauri"
+        ):
             yield tmp_path
 
     def test_enables_and_writes_marker(self, data_dir):
