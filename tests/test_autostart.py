@@ -400,6 +400,7 @@ class TestLinuxBackend:
         with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
             assert autostart._linux_is_enabled()
 
+    @needs_posix_xdg_dirs
     def test_enable_keeps_system_entry_hidden_when_unit_enabled(
         self, fake_home, monkeypatch, tmp_path
     ):
@@ -422,6 +423,15 @@ class TestLinuxBackend:
             with pytest.raises(autostart.AutostartError) as excinfo:
                 autostart._linux_disable()
         assert "systemctl --user disable" in str(excinfo.value)
+        assert not autostart._linux_desktop_path().exists()
+
+    def test_disable_removes_duplicate_xdg_entry_beside_enabled_unit(self, fake_home):
+        """Earlier versions wrote an entry next to the unit: untick must clear it."""
+        autostart._linux_enable()
+        assert autostart._linux_xdg_is_enabled()
+        with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
+            with pytest.raises(autostart.AutostartError):
+                autostart._linux_disable()
         assert not autostart._linux_desktop_path().exists()
 
     def test_disable_still_removes_user_entry_when_unit_disabled(self, fake_home):

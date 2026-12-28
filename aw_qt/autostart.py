@@ -380,20 +380,20 @@ def _linux_enable() -> None:
 
 
 def _linux_disable() -> None:
-    if _linux_systemd_unit_is_enabled():
-        # We never write to systemd units, so removing XDG entries would not
-        # turn this off. Say so instead of reporting success for a no-op.
-        unit = _linux_systemd_unit_name()
-        raise AutostartError(
-            f"aw-qt starts at login from the systemd user unit {unit}. "
-            f"Turn it off with: systemctl --user disable {unit}"
-        )
     if _linux_system_entry_exists():
         # We cannot delete a system-wide entry; write a user-level Hidden=true
         # override so desktop environments skip the system entry (XDG spec).
         _write_text_atomic(_linux_desktop_path(), "[Desktop Entry]\nHidden=true\n")
     else:
         _remove_file(_linux_desktop_path())
+    if _linux_systemd_unit_is_enabled():
+        # We never write to systemd units, so aw-qt still starts at login.
+        # Say so instead of reporting success.
+        unit = _linux_systemd_unit_name()
+        raise AutostartError(
+            f"aw-qt starts at login from the systemd user unit {unit}. "
+            f"Turn it off with: systemctl --user disable {unit}"
+        )
 
 
 # ---------------------------------------------------------------------------
