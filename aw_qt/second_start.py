@@ -17,7 +17,8 @@ from .profile import profile_suffix
 logger = logging.getLogger(__name__)
 
 # Two login entries (the installer's Startup shortcut and our own) start aw-qt twice
-# at every login. Nobody asked for the dashboard then.
+# at every login. Nobody asked for the dashboard then, so the first request in this
+# time is ignored.
 LOGIN_SECONDS = 60
 
 
@@ -27,11 +28,26 @@ def _request_file(profile: str) -> Path:
     )
 
 
+def _own_unit() -> str:
+    """The systemd unit this process runs in, e.g. ``activitywatch.service``."""
+    try:
+        return Path("/proc/self/cgroup").read_text().strip().rsplit("/", 1)[-1]
+    except OSError:
+        return ""
+
+
+def _started_by_a_service() -> bool:
+    # The variable is inherited, so only the unit's main process has its own PID in it.
+    if os.environ.get("SYSTEMD_EXEC_PID") != str(os.getpid()):
+        return False
+    # KDE runs each app that is started from its menu in a unit "app-NAME@ID.service"
+    return not _own_unit().startswith("app-")
+
+
 def request_dashboard(profile: str) -> None:
     """Ask the running aw-qt to open the dashboard."""
-    # A systemd unit that restarts aw-qt would open one tab after the other. The
-    # variable is inherited, so only the unit's own process has its own PID in it.
-    if os.environ.get("SYSTEMD_EXEC_PID") == str(os.getpid()):
+    # A service that restarts aw-qt would open one tab after the other
+    if _started_by_a_service():
         return
     try:
         _request_file(profile).touch()

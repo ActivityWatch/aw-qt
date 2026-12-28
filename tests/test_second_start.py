@@ -1,5 +1,6 @@
 """Somebody who starts aw-qt and sees nothing starts it again: open the dashboard."""
 
+import http.client
 import importlib
 import os
 import subprocess
@@ -63,7 +64,11 @@ def test_two_login_entries_do_not_open_the_dashboard(app, tray):
     second_start.request_dashboard("default")
     run_for(app, 700)
     tray.opened.assert_not_called()
-    assert not second_start.take_request("default")  # and it is not kept for later
+
+    # A person goes on trying
+    second_start.request_dashboard("default")
+    run_for(app, 1300)
+    tray.opened.assert_called_once_with("http://localhost:5600")
 
 
 def test_request_from_before_this_start_is_dropped(app, tray, after_login):
@@ -88,6 +93,28 @@ def test_the_server_of_somebody_else_is_not_opened(app, tray):
     tray.icon._show_refusal.assert_called_once_with()
 
 
+def test_the_server_turns_out_to_be_somebody_elses_during_the_wait(app, tray):
+    def wait(port):
+        tray.manager.foreign_server_port = port
+        return True
+
+    tray.wait.side_effect = wait
+    tray.icon.open_dashboard_when_ready()
+    run_for(app, 200)
+    tray.opened.assert_not_called()
+    tray.icon._show_refusal.assert_called_once_with()
+
+
+def test_a_failed_wait_does_not_block_the_next_request(app, tray):
+    tray.wait.side_effect = [http.client.BadStatusLine("x"), True]
+    tray.icon.open_dashboard_when_ready()
+    run_for(app, 200)
+    tray.opened.assert_not_called()
+    tray.icon.open_dashboard_when_ready()
+    run_for(app, 200)
+    tray.opened.assert_called_once_with("http://localhost:5600")
+
+
 def test_profiles_do_not_see_each_others_requests():
     second_start.request_dashboard("testing")
     assert not second_start.take_request("default")
@@ -96,8 +123,15 @@ def test_profiles_do_not_see_each_others_requests():
 
 def test_a_restarting_systemd_unit_does_not_open_tabs(monkeypatch):
     monkeypatch.setenv("SYSTEMD_EXEC_PID", str(os.getpid()))
+    monkeypatch.setattr(second_start, "_own_unit", lambda: "activitywatch.service")
     second_start.request_dashboard("default")
     assert not second_start.take_request("default")
+
+    # KDE's menu starts each app in a unit of its own
+    unit = "app-aw\\x2dqt@0c5b6e2f.service"
+    monkeypatch.setattr(second_start, "_own_unit", lambda: unit)
+    second_start.request_dashboard("default")
+    assert second_start.take_request("default")
 
     # GNOME is a unit itself: what it starts inherits its variable
     monkeypatch.setenv("SYSTEMD_EXEC_PID", str(os.getppid()))

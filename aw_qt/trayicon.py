@@ -607,11 +607,14 @@ class TrayIcon(QSystemTrayIcon):
         """Open the dashboard when somebody starts aw-qt again (see second_start)."""
         take_request(self.profile)  # one from before this start is outdated
         started = time.monotonic()
+        maybe_login = True
 
         def check() -> None:
+            nonlocal maybe_login
             if not take_request(self.profile):
                 return
-            if time.monotonic() - started < LOGIN_SECONDS:
+            if maybe_login and time.monotonic() - started < LOGIN_SECONDS:
+                maybe_login = False
                 logger.info("Started twice at login, not opening the dashboard")
             else:
                 self.open_dashboard_when_ready()
@@ -628,15 +631,26 @@ class TrayIcon(QSystemTrayIcon):
         if self._dashboard_wait_running:
             return
         self._dashboard_wait_running = True
-        threading.Thread(
-            target=lambda: self._server_waited_for.emit(wait_for_server(self.port)),
-            name="dashboard-wait",
-            daemon=True,
-        ).start()
+
+        def wait() -> None:
+            answered = False
+            try:
+                answered = wait_for_server(self.port)
+            except Exception:
+                # e.g. another program on the port that doesn't speak HTTP
+                logger.exception("Failed to ask the server whether it is ready")
+            try:
+                self._server_waited_for.emit(answered)
+            except RuntimeError:
+                pass  # aw-qt was quit meanwhile
+
+        threading.Thread(target=wait, name="dashboard-wait", daemon=True).start()
 
     def _on_server_waited_for(self, answered: bool) -> None:
         self._dashboard_wait_running = False
-        if answered:
+        if self.manager.foreign_server_port is not None:
+            self._show_refusal()  # found out during the wait
+        elif answered:
             self._open_dashboard()
         else:
             logger.warning("The server does not answer, not opening the dashboard")
