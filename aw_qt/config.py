@@ -418,6 +418,12 @@ def _as_bool(value: Any) -> bool:
     return bool(value)
 
 
+def is_first_start(profile: str) -> bool:
+    """Whether aw-qt never ran here: loading ``AwQtSettings`` writes its config file."""
+    with _with_profile_env(profile):
+        return not os.path.exists(os.path.join(dirs.get_config_dir("aw-qt"), "aw-qt.toml"))
+
+
 class AwQtSettings:
     def __init__(self, profile: str = DEFAULT_PROFILE):
         """

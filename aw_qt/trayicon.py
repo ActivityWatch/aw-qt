@@ -42,9 +42,11 @@ from .manager import (
     Manager,
     Module,
     read_notify_enabled,
+    wait_for_server,
     write_notify_enabled,
 )
 from .profile import DEFAULT_PROFILE, TESTING_PROFILE
+from .second_start import LOGIN_SECONDS, take_request
 from .serverport import bind_error, describe_bind_error
 from .wayland import GNOME_EXTENSION_URL, check_gnome_extension
 
@@ -271,6 +273,8 @@ class TrayIcon(QSystemTrayIcon):
 
     # (probe sequence number, enabled), emitted from the autostart probe thread
     _autostart_probed = QtCore.pyqtSignal(int, bool)
+    # whether the server answered, emitted from the thread that waits for it
+    _server_waited_for = QtCore.pyqtSignal(bool)
 
     def __init__(
         self,
@@ -306,6 +310,8 @@ class TrayIcon(QSystemTrayIcon):
         self._support_reply: Optional[QNetworkReply] = None
         self._notify_reply: Optional[QNetworkReply] = None
         self._notify_generation = 0
+        self._dashboard_wait_running = False
+        self._server_waited_for.connect(self._on_server_waited_for)
 
         if port is None:
             port = 5666 if testing else 5600
@@ -596,6 +602,44 @@ class TrayIcon(QSystemTrayIcon):
             host = f"[{address}]" if ":" in address else address
             url = f"http://{host}:{self.port}?" + urlencode({"token": key})
         open_webui(url)
+
+    def watch_for_second_start(self) -> None:
+        """Open the dashboard when somebody starts aw-qt again (see second_start)."""
+        take_request(self.profile)  # one from before this start is outdated
+        started = time.monotonic()
+
+        def check() -> None:
+            if not take_request(self.profile):
+                return
+            if time.monotonic() - started < LOGIN_SECONDS:
+                logger.info("Started twice at login, not opening the dashboard")
+            else:
+                self.open_dashboard_when_ready()
+
+        timer = QtCore.QTimer(self)
+        timer.timeout.connect(check)
+        timer.start(500)
+
+    def open_dashboard_when_ready(self) -> None:
+        """Open the dashboard once the server answers, not on an error page."""
+        if self.manager.foreign_server_port is not None:
+            self._show_refusal()
+            return
+        if self._dashboard_wait_running:
+            return
+        self._dashboard_wait_running = True
+        threading.Thread(
+            target=lambda: self._server_waited_for.emit(wait_for_server(self.port)),
+            name="dashboard-wait",
+            daemon=True,
+        ).start()
+
+    def _on_server_waited_for(self, answered: bool) -> None:
+        self._dashboard_wait_running = False
+        if answered:
+            self._open_dashboard()
+        else:
+            logger.warning("The server does not answer, not opening the dashboard")
 
     def on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
@@ -1042,6 +1086,7 @@ def run(
     profile: str = DEFAULT_PROFILE,
     persist_toggles: bool = True,
     startup_notice: Optional[Tuple[str, Callable[[], None]]] = None,
+    first_start: bool = False,
 ) -> Any:
     global _quit_requested
     _quit_requested = False  # scope it to this run: exit() may have run earlier
@@ -1133,6 +1178,10 @@ def run(
     trayIcon.show()
     if manager.foreign_server_port is not None:
         trayIcon._show_refusal()
+    elif first_start:
+        # Nothing else tells a new user that ActivityWatch runs, and where
+        trayIcon.open_dashboard_when_ready()
+    trayIcon.watch_for_second_start()
 
     # Re-apply tooltip after show() to ensure it registers with the
     # platform's system tray backend.  On Windows 11 the tooltip can

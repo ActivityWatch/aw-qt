@@ -6,6 +6,9 @@
 
 A service manager and tray icon managing aw-server and watchers, built with Qt.
 
+aw-qt has no window of its own. The dashboard opens in the browser on the very first
+start, and whenever aw-qt is started again while it is running.
+
 Use `--profile NAME` to run an isolated named instance. Enabling **Start at login**
 from that instance's tray registers the same profile-specific launch command.
 
