@@ -620,7 +620,7 @@ class TestProfileAwareEntries:
 class TestTakeOverFromTauri:
     """Only one of the two apps may start at login (ActivityWatch/aw-tauri#388)."""
 
-    # What aw-tauri writes (the auto-launch crate, v0.14.6)
+    # What aw-tauri v0.14.6 writes using the auto-launch 0.5.0 crate.
     ENTRY = (
         "[Desktop Entry]\nType=Application\nVersion=1.0\nName=aw-tauri\n"
         "Exec=/opt/aw-tauri \nStartupNotify=false\nTerminal=false"

@@ -608,7 +608,8 @@ def _tauri_entry_name() -> str:
 
 
 def _linux_release_tauri() -> bool:
-    # aw-tauri always uses ~/.config, also when $XDG_CONFIG_HOME is set
+    # aw-tauri's auto-launch 0.5.0 uses home_dir()/.config/autostart in
+    # src/linux.rs::get_dir(), not config_dir() or $XDG_CONFIG_HOME.
     path = _home() / ".config" / "autostart" / f"{_tauri_entry_name()}.desktop"
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
