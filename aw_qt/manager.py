@@ -1183,8 +1183,10 @@ class Manager:
 
     def forget_given_up(self, module_name: str) -> None:
         """The user started or stopped the module: their choice counts from now on."""
-        for module in [m for m in self._given_up if m.name == module_name]:
-            del self._given_up[module]
+        # Copied first: another thread may give a module up at the same time.
+        for module in list(self._given_up):
+            if module.name == module_name:
+                self._given_up.pop(module, None)
 
     def retry_given_up(self) -> None:
         """Start modules again that were given up a while ago."""

@@ -763,3 +763,24 @@ def test_given_up_server_stays_off(name):
         with patch.object(manager, "restart") as restart:
             manager.retry_given_up()
     restart.assert_not_called()
+
+
+def test_forgetting_a_module_while_another_is_given_up():
+    # The autostart threads forget while the tray's check may give a module up.
+    notify, _ = make_module("aw-notify", 1)
+    watcher, _ = make_module("aw-watcher-window", 1)
+    other, _ = make_module("aw-watcher-afk", 1)
+    manager = make_manager(notify)
+
+    class Name(str):
+        def __eq__(self, name):  # the other thread's turn, in mid-search
+            manager.give_up(other)
+            return str(self) == name
+
+        __hash__ = str.__hash__
+
+    manager.give_up(watcher)
+    manager.give_up(notify)
+    watcher.name = Name(watcher.name)
+    manager.forget_given_up("aw-notify")
+    assert set(manager._given_up) == {watcher, other}
