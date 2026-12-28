@@ -8,6 +8,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
@@ -187,9 +189,32 @@ def open_webui(root_url: str) -> None:
     open_url(root_url)
 
 
+API_DOCS_URL = "https://docs.activitywatch.net/en/latest/api/rest.html"
+
+
+def _has_apibrowser(root_url: str) -> bool:
+    """Whether the server serves the API browser: aw-server does, aw-server-rust doesn't.
+
+    Asks for the page itself, since the tray can have adopted a server it didn't start.
+    """
+    try:
+        with urllib.request.urlopen(root_url + "/api/", timeout=1):
+            return True
+    except urllib.error.HTTPError as e:
+        # aw-server-rust answers 401 instead of 404 when it has an API key
+        return e.code not in (401, 404)
+    except (OSError, ValueError):
+        # Not running, or busy: let the browser show what is wrong
+        return True
+
+
 def open_apibrowser(root_url: str) -> None:
-    logger.info("Opening api browser")
-    open_url(root_url + "/api")
+    if _has_apibrowser(root_url):
+        logger.info("Opening api browser")
+        open_url(root_url + "/api")
+    else:
+        logger.info("This server has no api browser, opening the API documentation")
+        open_url(API_DOCS_URL)
 
 
 # Attributed so the click is counted as `qt-tray` on activitywatch.net/go/
