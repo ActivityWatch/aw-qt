@@ -133,3 +133,25 @@ def test_toggle_during_probe_wins_over_stale_result(app, tray):
         stale.release.set()
         spin_until(app, lambda: 1 in received)
     assert tray._autostart_action.isChecked()
+
+
+@pytest.mark.parametrize("tauri_had_an_entry", [False, True])
+def test_tick_says_that_the_tauri_app_no_longer_starts(app, tray, tauri_had_an_entry):
+    tray._autostart_action.setChecked(True)
+    with (
+        patch("aw_qt.trayicon.autostart") as autostart,
+        patch.object(tray, "showMessage") as message,
+        patch.object(tray, "_refresh_autostart_action"),
+    ):
+        autostart.AutostartError = RuntimeError
+        autostart.take_over_from_tauri.return_value = tauri_had_an_entry
+        tray._on_autostart_toggled()
+        autostart.enable.assert_called_once_with()
+        assert message.called == tauri_had_an_entry
+
+        # Unticking must not touch the other app
+        autostart.take_over_from_tauri.reset_mock()
+        tray._autostart_action.setChecked(False)
+        tray._on_autostart_toggled()
+        autostart.disable.assert_called_once_with()
+        autostart.take_over_from_tauri.assert_not_called()
