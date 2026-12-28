@@ -25,7 +25,7 @@ from .config import (
     is_first_start,
 )
 from .output import ensure_output_streams
-from .second_start import request_dashboard
+from .second_start import request_dashboard, take_request
 from .profile import (
     DEFAULT_PROFILE,
     export_profile,
@@ -217,6 +217,8 @@ def _acquire_single_instance_lock(
         print(msg)
         sys.exit(1)
 
+    # A request from before this start is outdated. Later ones are for this process.
+    take_request(profile)
     return lock
 
 

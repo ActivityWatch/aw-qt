@@ -605,7 +605,6 @@ class TrayIcon(QSystemTrayIcon):
 
     def watch_for_second_start(self) -> None:
         """Open the dashboard when somebody starts aw-qt again (see second_start)."""
-        take_request(self.profile)  # one from before this start is outdated
         started = time.monotonic()
         maybe_login = True
 

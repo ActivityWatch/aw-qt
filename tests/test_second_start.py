@@ -71,11 +71,25 @@ def test_two_login_entries_do_not_open_the_dashboard(app, tray):
     tray.opened.assert_called_once_with("http://localhost:5600")
 
 
-def test_request_from_before_this_start_is_dropped(app, tray, after_login):
+def test_request_from_before_this_start_is_dropped():
+    main_module = importlib.import_module("aw_qt.main")
+    second_start.request_dashboard("default")
+    lock = main_module._acquire_single_instance_lock("default")
+    lock.unlock()
+    assert not second_start.take_request("default")
+
+
+def test_a_login_entry_that_comes_while_the_modules_start_counts(app, tray):
+    # The server and the tray can take longer to start than the second entry
     second_start.request_dashboard("default")
     tray.icon.watch_for_second_start()
     run_for(app, 700)
     tray.opened.assert_not_called()
+
+    # So the first try of a person opens the dashboard
+    second_start.request_dashboard("default")
+    run_for(app, 1300)
+    tray.opened.assert_called_once_with("http://localhost:5600")
 
 
 def test_no_dashboard_without_an_answer_from_the_server(app, tray):
