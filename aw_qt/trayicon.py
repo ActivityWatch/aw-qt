@@ -755,6 +755,8 @@ class TrayIcon(QSystemTrayIcon):
             restart_button.clicked.connect(lambda: restart_manually(module))
             box.addButton(restart_button, QMessageBox.ButtonRole.AcceptRole)
             box.setStandardButtons(QMessageBox.StandardButton.Close)
+            # With two buttons that reject, Qt picks none for Esc and the window's X.
+            box.setEscapeButton(box.button(QMessageBox.StandardButton.Close))
 
             box.show()
 

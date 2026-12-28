@@ -690,6 +690,12 @@ def test_given_up_module_is_tried_again_without_more_messages(given_up):
     g.tray.showMessage.assert_not_called()
 
 
+def test_failed_module_dialog_closes_with_esc(given_up):
+    box = given_up.box.return_value
+    box.button.assert_called_once_with(given_up.box.StandardButton.Close)
+    box.setEscapeButton.assert_called_once_with(box.button.return_value)
+
+
 def test_crash_after_a_recovery_is_handled_at_once(given_up):
     g = given_up
     g.poll(after=601)
