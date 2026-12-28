@@ -224,6 +224,9 @@ def _linux_systemd_unit_is_enabled() -> bool:
     Detects the 'managed elsewhere' case where a package manager or the user
     configured ActivityWatch via systemd instead of an XDG .desktop file.
     Detection only — we never write to systemd units.
+
+    `enabled-runtime` does not count: that link lives in /run/user and is gone
+    after the next logout or reboot, so aw-qt would not start.
     """
     unit = _linux_systemd_unit_name()
     try:
@@ -233,7 +236,7 @@ def _linux_systemd_unit_is_enabled() -> bool:
             text=True,
             timeout=5,
         )
-        return result.stdout.strip() in ("enabled", "enabled-runtime")
+        return result.stdout.strip() == "enabled"
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as e:
         logger.debug(f"systemctl check for {unit} skipped: {e}")
         return False

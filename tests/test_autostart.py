@@ -363,10 +363,12 @@ class TestLinuxBackend:
         with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
             assert autostart._linux_systemd_unit_is_enabled()
 
-    def test_systemd_unit_enabled_runtime_detected(self, fake_home):
-        """enabled-runtime is treated the same as enabled."""
+    def test_runtime_enabled_unit_does_not_replace_the_xdg_entry(self, fake_home):
+        """A runtime enable is gone after logout, so enable() must still write its entry."""
         with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled-runtime\n")):
-            assert autostart._linux_systemd_unit_is_enabled()
+            assert not autostart._linux_is_enabled()
+            autostart._linux_enable()
+        assert autostart._linux_xdg_is_enabled()
 
     def test_systemd_unit_disabled_returns_false(self, fake_home):
         """_linux_systemd_unit_is_enabled() returns False for 'disabled'."""
