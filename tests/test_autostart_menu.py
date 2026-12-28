@@ -133,7 +133,50 @@ def test_toggle_does_not_block_the_event_loop(app, tray):
         assert not tray._autostart_action.isEnabled()
         spin_until(app, lambda: slow.calls == 1)
         slow.release.set()
-        spin_until(app, tray._autostart_action.isEnabled)
+        # Wait for the follow-up probe too, or it outlives the patches.
+        spin_until(
+            app,
+            lambda: tray._autostart_action.isEnabled()
+            and not tray._autostart_probe_running,
+        )
+
+
+def test_menu_reopened_during_toggle_does_not_reenable_the_item(app, tray):
+    """Neither an older probe nor a new one may allow a second, racing toggle."""
+    received = []
+    tray._autostart_probed.connect(
+        lambda seq, enabled: received.append(seq),
+        QtCore.Qt.ConnectionType.QueuedConnection,
+    )
+    stale = SlowProbe(False)
+    with patch("aw_qt.trayicon.autostart.is_enabled", stale):
+        tray._refresh_autostart_action()
+        spin_until(app, lambda: stale.calls == 1)
+
+    slow = SlowToggle()
+    fresh = SlowProbe(True)
+    fresh.release.set()
+    tray._autostart_action.setChecked(True)
+    with patch("aw_qt.trayicon.autostart.enable", slow), patch(
+        "aw_qt.trayicon.autostart.is_enabled", fresh
+    ):
+        tray._on_autostart_toggled()
+        spin_until(app, lambda: slow.calls == 1)
+        stale.release.set()
+        spin_until(app, lambda: received == [1])
+        assert not tray._autostart_action.isEnabled()
+        tray._refresh_autostart_action()  # the menu is opened again
+        assert fresh.calls == 0
+        assert not tray._autostart_action.isEnabled()
+        assert tray._autostart_action.isChecked()
+
+        slow.release.set()
+        spin_until(
+            app,
+            lambda: tray._autostart_action.isEnabled()
+            and not tray._autostart_probe_running,
+        )
+        assert tray._autostart_action.isChecked()
 
 
 def test_toggle_during_probe_wins_over_stale_result(app, tray):

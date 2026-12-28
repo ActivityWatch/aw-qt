@@ -300,6 +300,7 @@ class TrayIcon(QSystemTrayIcon):
         self._autostart_action: Optional[QAction] = None
         self._autostart_probe_seq = 0
         self._autostart_probe_running = False
+        self._autostart_toggle_running = False
         self._autostart_probed.connect(self._apply_autostart_probe)
         self._autostart_toggle_finished.connect(self._apply_autostart_toggle)
         self._notify_action: Optional[QAction] = None
@@ -366,8 +367,9 @@ class TrayIcon(QSystemTrayIcon):
         stays in place meanwhile. Only the newest probe's result is applied,
         and a probe already in flight is reused unless `force` is set (after
         a toggle, an older probe may report the state from before it).
+        While a toggle runs there is nothing to read yet; it refreshes when done.
         """
-        if self._autostart_action is None:
+        if self._autostart_action is None or self._autostart_toggle_running:
             return
         if self._autostart_probe_running and not force:
             return
@@ -551,7 +553,10 @@ class TrayIcon(QSystemTrayIcon):
             return
         # The action is checkable, so it already holds the state the user asked for
         checked = self._autostart_action.isChecked()
-        # Keep the stale state from being clicked again while the change runs.
+        # Keep the stale state from being clicked again while the change runs,
+        # also when a probe from before the click finishes or the menu reopens.
+        self._autostart_toggle_running = True
+        self._autostart_probe_seq += 1
         self._autostart_action.setEnabled(False)
 
         def apply_change() -> None:
@@ -574,6 +579,7 @@ class TrayIcon(QSystemTrayIcon):
 
     def _apply_autostart_toggle(self, checked: bool, error: str) -> None:
         """Show a failed change and always re-read the real state."""
+        self._autostart_toggle_running = False
         if self._autostart_action is None:
             return
         if error:

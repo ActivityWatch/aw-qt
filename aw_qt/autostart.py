@@ -316,6 +316,12 @@ def _with_exec(desktop_entry: str, exec_value: str) -> str:
 
 
 def _linux_is_enabled() -> bool:
+    # The systemd user unit starts aw-qt whatever the XDG entries say, so a
+    # Hidden=true override must not make an enabled unit read as "off".
+    return _linux_xdg_is_enabled() or _linux_systemd_unit_is_enabled()
+
+
+def _linux_xdg_is_enabled() -> bool:
     # User-level file takes precedence over system-wide entries (XDG spec).
     path = _linux_desktop_path()
     if path.is_file():
@@ -336,11 +342,6 @@ def _linux_is_enabled() -> bool:
                 return True
             return _desktop_entry_is_enabled(text)
 
-    # Fall through to systemd user units — some distros/packages configure
-    # ActivityWatch via systemd instead of (or alongside) XDG autostart.
-    if _linux_systemd_unit_is_enabled():
-        return True
-
     return False
 
 
@@ -348,10 +349,8 @@ def _linux_enable() -> None:
     if _linux_systemd_unit_is_enabled():
         # The systemd user unit already starts aw-qt at login. An XDG entry on
         # top of it would start a second copy, which the instance lock kills.
-        # A leftover user entry or Hidden=true override from an earlier XDG
-        # install would still mask the unit in _linux_is_enabled() and leave
-        # the tray toggle stuck unchecked, so clear it.
-        _remove_file(_linux_desktop_path())
+        # Leave existing XDG files alone: a Hidden=true override may be what
+        # keeps a system-wide entry from doing the same.
         logger.info(
             "Autostart already enabled by systemd user unit %s",
             _linux_systemd_unit_name(),

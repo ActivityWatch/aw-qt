@@ -391,15 +391,30 @@ class TestLinuxBackend:
             autostart._linux_enable()
         assert not autostart._linux_desktop_path().exists()
 
-    def test_enable_clears_stale_hidden_override_when_unit_enabled(self, fake_home):
-        """A leftover Hidden=true file must not leave the toggle stuck unchecked."""
-        autostart._linux_desktop_path().parent.mkdir(parents=True, exist_ok=True)
-        autostart._linux_desktop_path().write_text(
-            "[Desktop Entry]\nHidden=true\n", encoding="utf-8"
+    def test_hidden_override_does_not_mask_enabled_unit(self, fake_home):
+        """Hidden=true only hides XDG entries; the unit still starts aw-qt."""
+        path = autostart._linux_desktop_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("[Desktop Entry]\nHidden=true\n", encoding="utf-8")
+        assert not autostart._linux_is_enabled()
+        with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
+            assert autostart._linux_is_enabled()
+
+    def test_enable_keeps_system_entry_hidden_when_unit_enabled(
+        self, fake_home, monkeypatch, tmp_path
+    ):
+        """Dropping the override would start aw-qt from the system entry too."""
+        system_dir = tmp_path / "xdg" / "autostart"
+        system_dir.mkdir(parents=True)
+        (system_dir / "aw-qt.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nExec=aw-qt\nHidden=false\n"
         )
+        monkeypatch.setenv("XDG_CONFIG_DIRS", str(tmp_path / "xdg"))
+        autostart._linux_disable()  # writes the Hidden=true override
         with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
             autostart._linux_enable()
-            assert autostart.is_enabled()
+            assert autostart._linux_is_enabled()
+        assert not autostart._linux_xdg_is_enabled()
 
     def test_disable_raises_when_systemd_unit_enabled(self, fake_home):
         """Disabling a unit-managed start must explain itself instead of no-oping."""
