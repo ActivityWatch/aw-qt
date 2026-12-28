@@ -471,6 +471,7 @@ def test_manual_restart_of_unlaunchable_module_reports_instead_of_raising():
         )
         assert "Exec format error" in warning.setText.call_args.args[0]
         assert module.started is False
+        assert module in manager._given_up  # still tried again later
 
 
 @pytest.mark.parametrize("first_exit", [0, 1])
@@ -631,3 +632,128 @@ def test_notify_toggle_is_refused_while_server_refused(monkeypatch):
     tray._show_refusal.assert_called_once_with()
     tray.manager._spawn_claimed.assert_not_called()
     assert app is not None
+
+
+@pytest.fixture
+def given_up():
+    """A module that has just used up its restarts, the dialog about it, and a clock."""
+    module, _ = make_module("aw-watcher-window", 1)
+    manager = make_manager(module)
+    clock = SimpleNamespace(now=10_000.0)
+    tray = make_tray(
+        module, manager, {module: [clock.now] * TrayIcon.MAX_AUTO_RESTARTS}
+    )
+    with ExitStack() as stack:
+        single_shot = enter_tray_patches(stack, module)
+        stack.enter_context(patch.object(module, "read_log", return_value="log"))
+        box = stack.enter_context(patch("aw_qt.trayicon.QMessageBox"))
+        buttons = {}
+
+        def make_button(text, _box):
+            button = MagicMock()
+            button.clicked.connect.side_effect = lambda f: buttons.update({text: f})
+            return button
+
+        stack.enter_context(patch("aw_qt.trayicon.QPushButton", make_button))
+        for name in ("aw_qt.manager.monotonic", "aw_qt.trayicon.time.monotonic"):
+            stack.enter_context(patch(name, side_effect=lambda: clock.now))
+        TrayIcon._build_rootmenu(tray)
+        check = scheduled_status_callback(single_shot)
+
+        def poll(after=0.0):
+            clock.now += after
+            check()
+
+        def crash(returncode=1):
+            module._process.returncode = returncode
+
+        poll()
+        assert not module.started and box.return_value.show.call_count == 1
+        yield SimpleNamespace(
+            module=module, manager=manager, tray=tray, box=box, buttons=buttons,
+            poll=poll, crash=crash,
+        )
+
+
+def test_given_up_module_is_tried_again_without_more_messages(given_up):
+    g = given_up
+    assert "every 10 minutes" in g.box.return_value.setInformativeText.call_args.args[0]
+    g.poll(after=599)
+    assert not g.module.started
+    for tries in range(1, 4):
+        g.poll(after=601)
+        assert g.module.start.call_count == tries and g.module.started
+        g.crash()
+        g.poll(after=5)
+        assert not g.module.started
+    assert g.box.return_value.show.call_count == 1
+    g.tray.showMessage.assert_not_called()
+
+
+def test_crash_after_a_recovery_is_handled_at_once(given_up):
+    g = given_up
+    g.poll(after=601)
+    g.crash()
+    g.poll(after=201)  # longer than a module that crashes 4 times in 10 minutes runs
+    assert g.module.started and g.module.start.call_count == 2
+    g.tray.showMessage.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "choice",
+    [
+        "menu",
+        "dialog",
+        "leave off",
+        "leave off, running again",
+        "stop",
+        "clean exit",
+        "other copy",
+        "shutdown",
+    ],
+)
+def test_given_up_module_is_left_alone_after(given_up, choice):
+    g = given_up
+    if choice == "menu":  # started and stopped again by the user
+        assert g.manager.toggle(g.module) is True
+        g.module._process.terminate.side_effect = g.crash
+        assert g.manager.toggle(g.module) is False
+    elif choice == "dialog":
+        g.buttons["Restart"]()
+        g.module._process.terminate.side_effect = g.crash
+        g.module.stop()
+    elif choice == "leave off":
+        g.buttons["Leave it off"]()
+    elif choice == "leave off, running again":
+        g.poll(after=601)
+        g.module._process.terminate.side_effect = g.crash
+        g.buttons["Leave it off"]()
+        assert not g.module.started
+    elif choice == "stop":
+        g.manager.stop(g.module.name)
+    elif choice == "clean exit":
+        g.poll(after=601)
+        g.crash(returncode=0)
+        g.poll(after=5)
+    elif choice == "other copy":
+        other, _ = make_module(g.module.name, None)
+        g.manager.modules.append(other)
+    else:
+        g.manager.stop_all()
+    g.module.start.reset_mock()
+    g.poll(after=601)
+    g.poll(after=601)
+    g.module.start.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["aw-server", "aw-server-rust"])
+def test_given_up_server_stays_off(name):
+    # Another server may have taken over by then.
+    module, _ = make_module(name, 1)
+    manager = make_manager(module)
+    manager.give_up(module)
+    assert not module.started
+    with patch("aw_qt.manager.monotonic", return_value=time.monotonic() + 10_000):
+        with patch.object(manager, "restart") as restart:
+            manager.retry_given_up()
+    restart.assert_not_called()

@@ -88,6 +88,9 @@ CHILD = textwrap.dedent(
         def stop_all(self):
             Manager.stopped += 1
 
+        def retry_given_up(self):
+            pass
+
         def get_unexpected_stops(self):
             Manager.checked += 1
             return []
