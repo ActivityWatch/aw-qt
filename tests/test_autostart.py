@@ -788,7 +788,7 @@ class TestWindowsRegistry:
                 try:
                     winreg.DeleteValue(k, name)
                 except FileNotFoundError:
-                    pass
+                    pass  # deleted by the takeover, as it should be
 
     def test_take_over(self, monkeypatch, tmp_path, set_value):
         import winreg
