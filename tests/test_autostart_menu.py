@@ -174,7 +174,7 @@ def test_menu_action_opens_real_notice_without_balloon_support(app, tray):
     def dismiss_notice():
         box = QApplication.activeModalWidget()
         if isinstance(box, QMessageBox):
-            notices.append((box.windowTitle(), box.text()))
+            notices.append((box.text(), box.informativeText()))
             box.accept()
 
     with (
