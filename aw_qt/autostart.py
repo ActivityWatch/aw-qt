@@ -345,6 +345,14 @@ def _linux_is_enabled() -> bool:
 
 
 def _linux_enable() -> None:
+    if _linux_systemd_unit_is_enabled():
+        # The systemd user unit already starts aw-qt at login. An XDG entry on
+        # top of it would start a second copy, which the instance lock kills.
+        logger.info(
+            "Autostart already enabled by systemd user unit %s",
+            _linux_systemd_unit_name(),
+        )
+        return
     if _linux_system_entry_exists():
         # Check whether the system entry itself is disabled (Hidden=true).
         # If so, just removing the user file leaves startup off — write an
@@ -369,6 +377,14 @@ def _linux_enable() -> None:
 
 
 def _linux_disable() -> None:
+    if _linux_systemd_unit_is_enabled():
+        # We never write to systemd units, so removing XDG entries would not
+        # turn this off. Say so instead of reporting success for a no-op.
+        unit = _linux_systemd_unit_name()
+        raise AutostartError(
+            f"aw-qt starts at login from the systemd user unit {unit}. "
+            f"Turn it off with: systemctl --user disable {unit}"
+        )
     if _linux_system_entry_exists():
         # We cannot delete a system-wide entry; write a user-level Hidden=true
         # override so desktop environments skip the system entry (XDG spec).

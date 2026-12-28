@@ -385,6 +385,27 @@ class TestLinuxBackend:
         with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
             assert autostart._linux_is_enabled()
 
+    def test_enable_is_a_noop_when_systemd_unit_enabled(self, fake_home):
+        """Enabling while the unit already starts aw-qt must not add an XDG entry."""
+        with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
+            autostart._linux_enable()
+        assert not autostart._linux_desktop_path().exists()
+
+    def test_disable_raises_when_systemd_unit_enabled(self, fake_home):
+        """Disabling a unit-managed start must explain itself instead of no-oping."""
+        with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
+            with pytest.raises(autostart.AutostartError) as excinfo:
+                autostart._linux_disable()
+        assert "systemctl --user disable" in str(excinfo.value)
+        assert not autostart._linux_desktop_path().exists()
+
+    def test_disable_still_removes_user_entry_when_unit_disabled(self, fake_home):
+        """The systemd guard must not break the ordinary XDG disable path."""
+        autostart._linux_enable()
+        assert autostart._linux_desktop_path().is_file()
+        autostart._linux_disable()
+        assert not autostart._linux_desktop_path().exists()
+
     def test_systemd_not_checked_when_xdg_file_found(self, fake_home, monkeypatch, tmp_path):
         """_linux_is_enabled() short-circuits on XDG; systemctl is never called."""
         autostart._linux_enable()
