@@ -180,6 +180,9 @@ def test_a_server_without_codes_gets_the_key_in_the_address(
         (200, "{}"),
         (200, "[]"),
         (200, "not json"),
+        (200, "[" * 4000),  # json.loads raises RecursionError, not ValueError
+        (200, "[" * 100000),
+        (200, json.dumps({"code": "abc", "padding": "x" * 5000})),
         (200, '{"code": ""}'),
         (200, '{"code": 5}'),
         (200, '{"code": "a&b=c"}'),
@@ -210,6 +213,7 @@ def test_a_redirect_is_not_followed(app, server, make_tray, opened):
 
 
 def test_a_proxy_never_sees_the_key(app, server, make_tray, opened):
+    # Qt itself never uses a proxy for loopback addresses, the only ones that get the key
     proxy = CodeServer()
     before = QNetworkProxy.applicationProxy()
     QNetworkProxy.setApplicationProxy(

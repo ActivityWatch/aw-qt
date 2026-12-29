@@ -128,10 +128,10 @@ def test_webbrowser_helper_failure_is_not_a_missing_browser(
         assert "No browser found to open http://localhost:5600" in caplog.text
 
 
-@pytest.mark.parametrize("secret", ["?token=sekrit-key", "/#code=sekrit-key"])
+@pytest.mark.parametrize("suffix", ["?token=sekrit-key", "/#code=sekrit-key"])
 @pytest.mark.parametrize("outcome", ["raises", 3, 1])
 def test_webbrowser_fallback_does_not_log_dashboard_token(
-    monkeypatch, caplog, outcome, secret
+    monkeypatch, caplog, outcome, suffix
 ):
     def run(command, **kwargs):
         if outcome == "raises":
@@ -139,7 +139,7 @@ def test_webbrowser_fallback_does_not_log_dashboard_token(
         return subprocess.CompletedProcess(command, outcome)
 
     monkeypatch.setattr(subprocess, "run", run)
-    trayicon._open_with_webbrowser("http://127.0.0.1:5600" + secret)
+    trayicon._open_with_webbrowser("http://127.0.0.1:5600" + suffix)
 
     assert "http://127.0.0.1:5600" in caplog.text
     assert "sekrit-key" not in caplog.text

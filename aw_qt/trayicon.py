@@ -21,7 +21,6 @@ from PyQt6 import QtCore
 from PyQt6.QtGui import QAction, QIcon
 from PyQt6.QtNetwork import (
     QNetworkAccessManager,
-    QNetworkProxy,
     QNetworkReply,
     QNetworkRequest,
 )
@@ -192,6 +191,7 @@ def open_url(url: str) -> None:
 
 # How long the server may take to answer before the dashboard opens without a code
 DASHBOARD_CODE_TIMEOUT_MS = 2000
+DASHBOARD_CODE_MAX_BYTES = 4096
 
 
 def _dashboard_root(address: str, port: int) -> str:
@@ -207,7 +207,8 @@ def _parse_dashboard_code(body: bytes) -> Optional[str]:
     """The one-time code in the server's answer, if it can go into a URL as it is."""
     try:
         data = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # Nothing may escape here: an exception in a Qt slot aborts aw-qt
         return None
     code = data.get("code") if isinstance(data, dict) else None
     if isinstance(code, str) and len(code) <= 128 and code.isascii() and code.isalnum():
@@ -363,11 +364,6 @@ class TrayIcon(QSystemTrayIcon):
         self._support_action: Optional[QAction] = None
         self._gnome_action: Optional[QAction] = None
         self._support_network = QNetworkAccessManager(self)
-        # Carries the API key, so it must never go through a proxy
-        self._dashboard_network = QNetworkAccessManager(self)
-        self._dashboard_network.setProxy(
-            QNetworkProxy(QNetworkProxy.ProxyType.NoProxy)
-        )
         self._support_reply: Optional[QNetworkReply] = None
         self._notify_reply: Optional[QNetworkReply] = None
         self._notify_generation = 0
@@ -704,7 +700,7 @@ class TrayIcon(QSystemTrayIcon):
             QNetworkRequest.Attribute.RedirectPolicyAttribute,
             QNetworkRequest.RedirectPolicy.ManualRedirectPolicy,
         )
-        reply = self._dashboard_network.post(request, QtCore.QByteArray())
+        reply = self._support_network.post(request, QtCore.QByteArray())
         if reply is None:
             open_webui(root)
             return
@@ -721,7 +717,7 @@ class TrayIcon(QSystemTrayIcon):
             )
             code = None
             if status == 200 and reply.error() == QNetworkReply.NetworkError.NoError:
-                code = _parse_dashboard_code(reply.readAll().data())
+                code = _parse_dashboard_code(reply.read(DASHBOARD_CODE_MAX_BYTES))
             reply.deleteLater()
             if code:
                 open_webui(f"{root}/#code={code}")
