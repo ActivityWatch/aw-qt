@@ -132,6 +132,21 @@ def _using_legacy_testing_root() -> bool:
         return os.environ.get(ENV_VAR) == TESTING_PROFILE
 
 
+def port_config_names(profile: str) -> Tuple[str, str, str]:
+    """Where ``profile`` reads its port from: the file name of aw-server-rust,
+    the table in ``aw-server.toml`` and the table in ``aw-client.toml``.
+
+    aw-client reads ``[server-testing]`` in testing, whatever the root.
+    """
+    with _with_profile_env(profile):
+        legacy = _using_legacy_testing_root()
+    return (
+        f"config-{TESTING_PROFILE}.toml" if legacy else "config.toml",
+        f"server-{TESTING_PROFILE}" if legacy else "server",
+        f"server-{TESTING_PROFILE}" if is_testing(profile) else "server",
+    )
+
+
 def _is_named_profile(profile: str) -> bool:
     """True for sibling profiles that isolate under ``activitywatch-<name>/``."""
     return profile not in (DEFAULT_PROFILE, TESTING_PROFILE)

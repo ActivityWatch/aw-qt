@@ -33,6 +33,7 @@ from .config import (
     child_environment,
     dashboard_auth,
     persist_module_autostart,
+    port_config_names,
 )
 from .manager import (
     AWATCHER_MODULE,
@@ -334,22 +335,26 @@ class TrayIcon(QSystemTrayIcon):
         port = self.manager.foreign_server_port
         assert port is not None
         free = port + 1 if port < 65535 else port - 1
+        rust_file, server_table, client_table = port_config_names(self.profile)
+        client = f'[{client_table}]\nport = "{free}"\ninto aw-client/aw-client.toml.'
         if any(
             m.name == "aw-server-rust" and m.foreign_server_port for m in self.manager.modules
         ):
+            write = f"port = {free}\ninto aw-server-rust/{rust_file}, and\n{client}"
+        elif server_table == client_table:
             write = (
-                f"port = {free}\ninto aw-server-rust/config.toml, and\n"
-                f'[server]\nport = "{free}"\ninto aw-client/aw-client.toml.'
+                f'[{server_table}]\nport = "{free}"\n'
+                "into aw-server/aw-server.toml and aw-client/aw-client.toml."
             )
         else:
             write = (
-                f'[server]\nport = "{free}"\n'
-                "into aw-server/aw-server.toml and aw-client/aw-client.toml."
+                f'[{server_table}]\nport = "{free}"\n'
+                f"into aw-server/aw-server.toml, and\n{client}"
             )
         return (
-            f"Port {port} is in use, probably by another user of this computer. "
-            f"To record here, too, open the config folder and write\n{write}\n"
-            "Then restart ActivityWatch.\n\n"
+            f"Port {port} is in use, maybe by another user of this computer. "
+            f"To record here, open the config folder and write\n{write}\n"
+            "Restart ActivityWatch.\n\n"
             "If you use that server on purpose, remove the server from "
             "autostart_modules in the aw-qt config."
         )

@@ -476,12 +476,13 @@ def _own_device_ids(testing: bool) -> Set[str]:
 
 def _listener_identity(
     port: int, timeout: float = 5.0
-) -> Tuple[Optional[str], Optional[str]]:
+) -> Optional[Tuple[Optional[str], Optional[str]]]:
     """The ``device_id`` and ``hostname`` the server on ``port`` reports.
 
-    Each is None if it can't be read.
+    Each is None if the server doesn't report it (old versions have no
+    ``device_id``). The whole result is None if there was no valid answer.
 
-    Patient: an unreadable id refuses the server until aw-qt restarts, so a busy
+    Patient: a failed read refuses the server until aw-qt restarts, so a busy
     server of our own must get time to answer.
     """
     try:
@@ -490,9 +491,9 @@ def _listener_identity(
         ) as response:
             info = json.loads(response.read(DASHBOARD_INFO_MAX_BYTES + 1))
     except (OSError, ValueError, RecursionError, http.client.HTTPException):
-        return None, None
+        return None
     if not isinstance(info, dict):
-        return None, None
+        return None
     device_id, hostname = (
         (value.strip() or None) if isinstance(value, str) else None
         for value in (info.get("device_id"), info.get("hostname"))
@@ -593,14 +594,18 @@ class Module:
     def _refusal_reason(self, port: int, testing: bool) -> Optional[str]:
         """Why the server already running on ``port`` must not be used, if so.
 
-        With a local datastore, a listener that reports no readable
-        ``device_id`` proves nothing, so it is refused too. Without one (first
-        run), a server on this computer is another account's; a server that
-        names another host (Docker, a tunnel) is there on purpose.
+        A listener that gives no valid answer is always refused: it could be
+        anybody's. With a local datastore, so is one without a ``device_id``.
+        Without a datastore (first run), a server on this computer is another
+        account's; one that names another host (Docker, a tunnel) is there on
+        purpose.
         """
         # Ask first: the Python aw-server writes its device_id when it answers
         # this, so a server of this account has one to compare with afterwards.
-        listener_id, listener_host = _listener_identity(port)
+        identity = _listener_identity(port)
+        if identity is None:
+            return "it gave no valid answer when asked whose datastore it serves"
+        listener_id, listener_host = identity
         local_ids = _own_device_ids(testing)
         if listener_id in local_ids:
             return None
@@ -612,6 +617,8 @@ class Module:
                 f"it runs on this computer, but its datastore (device_id "
                 f"{listener_id}) is not this user's, so it is probably another user's"
             )
+        if not listener_id:
+            return "it reports no device_id, so it can't be confirmed as this user's"
         return (
             f"it serves another datastore (device_id {listener_id}, this user's "
             f"is {', '.join(sorted(local_ids))}), possibly another user's"

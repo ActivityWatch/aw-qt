@@ -16,8 +16,10 @@ from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import patch
 
+import aw_core.dirs
 import pytest
 
+from aw_qt.config import _read_server_port, _with_profile_env
 from aw_qt.manager import Manager, Module, NOTIFY_MODULE, _local_server_device_ids
 from aw_qt.trayicon import TrayIcon
 
@@ -161,6 +163,27 @@ class TestAdoption:
         mod, _popen = _start_server_module(info_server.server_port)
 
         assert mod.started is True
+
+    @pytest.mark.parametrize(
+        "body", [b"not JSON", b"[]", b"\xff", b'{"hostname": "cut o']
+    )
+    def test_first_run_refuses_a_listener_without_a_valid_answer(
+        self, body, info_server
+    ):
+        # Nothing says whose it is: not the same as an old server's answer.
+        _InfoHandler.body = body
+
+        mod, popen = _start_server_module(info_server.server_port)
+
+        assert mod.started is False
+        assert mod.foreign_server_port == info_server.server_port
+        popen.assert_not_called()
+
+    def test_first_run_refuses_a_listener_that_times_out(self, info_server):
+        mod = Module("aw-server", Path("/nonexistent/aw-server"), "system")
+        with patch("aw_qt.manager.urllib.request.urlopen", side_effect=TimeoutError):
+            reason = mod._refusal_reason(info_server.server_port, testing=False)
+        assert reason and "no valid answer" in reason
 
     def test_first_run_adopts_server_on_another_host(self, info_server):
         # Docker or a tunnel to a server elsewhere: keep the existing adoption
@@ -337,20 +360,60 @@ class TestManagerWithForeignServer:
         popen.assert_not_called()
 
 
+PYTHON = "aw-server/aw-server.toml"
+RUST = "aw-server-rust/config.toml"
+RUST_LEGACY = "aw-server-rust/config-testing.toml"
+
+
 @pytest.mark.parametrize(
-    "server, config",
+    "server, profile, legacy, server_file, server_table, client_table",
     [
-        ("aw-server", '[server]\nport = "5601"\ninto aw-server/aw-server.toml'),
-        ("aw-server-rust", "port = 5601\ninto aw-server-rust/config.toml"),
+        ("aw-server", "default", False, PYTHON, "server", "server"),
+        ("aw-server", "testing", True, PYTHON, "server-testing", "server-testing"),
+        # aw-client reads [server-testing] in testing also from its own root.
+        ("aw-server", "testing", False, PYTHON, "server", "server-testing"),
+        ("aw-server", "research", False, PYTHON, "server", "server"),
+        ("aw-server-rust", "default", False, RUST, None, "server"),
+        ("aw-server-rust", "testing", True, RUST_LEGACY, None, "server-testing"),
+        ("aw-server-rust", "testing", False, RUST, None, "server-testing"),
     ],
 )
-def test_message_says_what_to_write_before_windows_cuts_it(server, config):
+def test_message_names_the_settings_that_are_read(
+    server,
+    profile,
+    legacy,
+    server_file,
+    server_table,
+    client_table,
+    _isolated_platform_dirs,
+):
+    if legacy:
+        old = _isolated_platform_dirs / "data" / "activitywatch" / server
+        old.mkdir(parents=True)
+        (old / "sqlite-testing.db").touch()
+    port = 5666 if profile == "testing" else 5600
     refused = Module(server, Path(f"/nonexistent/{server}"), "bundled")
-    refused.foreign_server_port = 5600
-    manager = SimpleNamespace(modules=[refused], foreign_server_port=5600)
+    refused.foreign_server_port = port
+    manager = SimpleNamespace(modules=[refused], foreign_server_port=port)
+    tray = SimpleNamespace(manager=manager, profile=profile)
 
-    text = TrayIcon._refusal_text(SimpleNamespace(manager=manager))[:255]
+    # Windows cuts the rest.
+    text = TrayIcon._refusal_text(tray)[:255]
 
-    assert config in text
-    assert "aw-client/aw-client.toml" in text
-    assert "restart ActivityWatch." in text
+    client = f'[{client_table}]\nport = "{port + 1}"\n'
+    if server_table is None:
+        server_text = f"port = {port + 1}\n"
+        assert f"write\n{server_text}into {server_file}, and\n{client}" in text
+    else:
+        server_text = f'[{server_table}]\nport = "{port + 1}"\n'
+        assert f"write\n{server_text}into {server_file}" in text
+        assert client in text
+    assert "aw-client/aw-client.toml." in text
+    assert "Restart ActivityWatch." in text
+
+    # Doing what it says moves this profile's server.
+    with _with_profile_env(profile):
+        path = Path(aw_core.dirs.get_config_dir(None)) / server_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(server_text)
+    assert _read_server_port(profile, [server]) == port + 1
