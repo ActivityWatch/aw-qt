@@ -329,12 +329,29 @@ class TrayIcon(QSystemTrayIcon):
         return sum(1 for t in timestamps if t > cutoff)
 
     def _refusal_text(self) -> str:
+        # Windows cuts tray messages after 255 characters, so what to do comes
+        # first. On a first start the files don't exist yet: say what goes in.
+        port = self.manager.foreign_server_port
+        assert port is not None
+        free = port + 1 if port < 65535 else port - 1
+        if any(
+            m.name == "aw-server-rust" and m.foreign_server_port for m in self.manager.modules
+        ):
+            write = (
+                f"port = {free}\ninto aw-server-rust/config.toml, and\n"
+                f'[server]\nport = "{free}"\ninto aw-client/aw-client.toml.'
+            )
+        else:
+            write = (
+                f'[server]\nport = "{free}"\n'
+                "into aw-server/aw-server.toml and aw-client/aw-client.toml."
+            )
         return (
-            f"The server on port {self.manager.foreign_server_port} could not be "
-            "confirmed as this account's; it may be another user's. Set another "
-            "port for this account in the aw-server and aw-client configs. If "
-            "you use that server on purpose, remove the server from "
-            "autostart_modules in the aw-qt config. Then restart ActivityWatch."
+            f"Port {port} is in use, probably by another user of this computer. "
+            f"To record here, too, open the config folder and write\n{write}\n"
+            "Then restart ActivityWatch.\n\n"
+            "If you use that server on purpose, remove the server from "
+            "autostart_modules in the aw-qt config."
         )
 
     def _show_refusal(self) -> None:

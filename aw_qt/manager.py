@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import logging
+import socket
 import threading
 import subprocess
 import platform
@@ -473,8 +474,12 @@ def _own_device_ids(testing: bool) -> Set[str]:
         return _local_server_device_ids(profile_from_env(testing))
 
 
-def _listener_device_id(port: int, timeout: float = 5.0) -> Optional[str]:
-    """The ``device_id`` the server on ``port`` reports, or None if it can't be read.
+def _listener_identity(
+    port: int, timeout: float = 5.0
+) -> Tuple[Optional[str], Optional[str]]:
+    """The ``device_id`` and ``hostname`` the server on ``port`` reports.
+
+    Each is None if it can't be read.
 
     Patient: an unreadable id refuses the server until aw-qt restarts, so a busy
     server of our own must get time to answer.
@@ -485,9 +490,14 @@ def _listener_device_id(port: int, timeout: float = 5.0) -> Optional[str]:
         ) as response:
             info = json.loads(response.read(DASHBOARD_INFO_MAX_BYTES + 1))
     except (OSError, ValueError, RecursionError, http.client.HTTPException):
-        return None
-    device_id = info.get("device_id") if isinstance(info, dict) else None
-    return (device_id.strip() or None) if isinstance(device_id, str) else None
+        return None, None
+    if not isinstance(info, dict):
+        return None, None
+    device_id, hostname = (
+        (value.strip() or None) if isinstance(value, str) else None
+        for value in (info.get("device_id"), info.get("hostname"))
+    )
+    return device_id, hostname
 
 
 class Module:
@@ -583,16 +593,25 @@ class Module:
     def _refusal_reason(self, port: int, testing: bool) -> Optional[str]:
         """Why the server already running on ``port`` must not be used, if so.
 
-        A listener that reports no readable ``device_id`` proves nothing, so it
-        is refused too. Without a local datastore (first run, or a server with
-        its data elsewhere) there is nothing to compare.
+        With a local datastore, a listener that reports no readable
+        ``device_id`` proves nothing, so it is refused too. Without one (first
+        run), a server on this computer is another account's; a server that
+        names another host (Docker, a tunnel) is there on purpose.
         """
+        # Ask first: the Python aw-server writes its device_id when it answers
+        # this, so a server of this account has one to compare with afterwards.
+        listener_id, listener_host = _listener_identity(port)
         local_ids = _own_device_ids(testing)
-        if not local_ids:
-            return None
-        listener_id = _listener_device_id(port)
         if listener_id in local_ids:
             return None
+        if not local_ids:
+            this_host = socket.gethostname().casefold()
+            if not listener_id or (listener_host or "").casefold() != this_host:
+                return None
+            return (
+                f"it runs on this computer, but its datastore (device_id "
+                f"{listener_id}) is not this user's, so it is probably another user's"
+            )
         return (
             f"it serves another datastore (device_id {listener_id}, this user's "
             f"is {', '.join(sorted(local_ids))}), possibly another user's"

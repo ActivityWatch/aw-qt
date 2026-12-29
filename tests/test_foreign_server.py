@@ -7,20 +7,25 @@ identifies its datastore, so a mismatch with B's own datastore is refused.
 """
 
 import json
+import socket
 import threading
 from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import patch
 
 import pytest
 
 from aw_qt.manager import Manager, Module, NOTIFY_MODULE, _local_server_device_ids
+from aw_qt.trayicon import TrayIcon
 
 
 class _InfoHandler(BaseHTTPRequestHandler):
     device_id: Optional[str] = None
+    hostname = "host"
+    on_info = None  # called before answering
     body: Optional[bytes] = None  # sent as is instead of the info object
 
     def do_GET(self):
@@ -28,7 +33,9 @@ class _InfoHandler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
-        info = {"hostname": "host", "version": "v0.14.1", "testing": False}
+        if _InfoHandler.on_info:
+            _InfoHandler.on_info()
+        info = {"hostname": self.hostname, "version": "v0.14.1", "testing": False}
         if self.device_id is not None:
             info["device_id"] = self.device_id
         body = self.body or json.dumps(info).encode()
@@ -50,6 +57,8 @@ def info_server():
     yield server
     server.shutdown()
     _InfoHandler.device_id = None
+    _InfoHandler.hostname = "host"
+    _InfoHandler.on_info = None
     _InfoHandler.body = None
 
 
@@ -119,9 +128,43 @@ class TestAdoption:
         assert mod.foreign_server_port is None
         popen.assert_not_called()
 
-    def test_adopts_when_user_has_no_local_datastore(self, info_server):
-        # First run, or a Docker/systemd server with its own data dir: keep
-        # the existing adoption behaviour (aw-qt#123).
+    def test_first_run_refuses_another_accounts_server(self, info_server):
+        # The second account to log in would otherwise never get a datastore,
+        # and record into the first account's for good.
+        _InfoHandler.device_id = "theirs"
+        _InfoHandler.hostname = socket.gethostname().upper()
+
+        mod, popen = _start_server_module(info_server.server_port)
+
+        assert mod.started is False
+        assert mod.foreign_server_port == info_server.server_port
+        popen.assert_not_called()
+
+    def test_adopts_own_server_that_writes_its_device_id_when_asked(
+        self, info_server, _isolated_platform_dirs
+    ):
+        # The Python aw-server creates the file on the first /api/0/info.
+        _InfoHandler.device_id = "mine"
+        _InfoHandler.hostname = socket.gethostname()
+        _InfoHandler.on_info = lambda: _write_device_id(
+            _isolated_platform_dirs, "activitywatch", "aw-server", "mine"
+        )
+
+        mod = Module("aw-server", Path("/nonexistent/aw-server"), "system")
+        # Directly: start() has already asked once when it gets here.
+        assert mod._refusal_reason(info_server.server_port, testing=False) is None
+
+    def test_first_run_adopts_server_without_device_id(self, info_server):
+        # An old server: nothing says that it is not this account's.
+        _InfoHandler.hostname = socket.gethostname()
+
+        mod, _popen = _start_server_module(info_server.server_port)
+
+        assert mod.started is True
+
+    def test_first_run_adopts_server_on_another_host(self, info_server):
+        # Docker or a tunnel to a server elsewhere: keep the existing adoption
+        # behaviour (aw-qt#123).
         _InfoHandler.device_id = "theirs"
 
         mod, _popen = _start_server_module(info_server.server_port)
@@ -292,3 +335,22 @@ class TestManagerWithForeignServer:
         assert mgr.foreign_server_port == info_server.server_port
         assert not watcher.started
         popen.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "server, config",
+    [
+        ("aw-server", '[server]\nport = "5601"\ninto aw-server/aw-server.toml'),
+        ("aw-server-rust", "port = 5601\ninto aw-server-rust/config.toml"),
+    ],
+)
+def test_message_says_what_to_write_before_windows_cuts_it(server, config):
+    refused = Module(server, Path(f"/nonexistent/{server}"), "bundled")
+    refused.foreign_server_port = 5600
+    manager = SimpleNamespace(modules=[refused], foreign_server_port=5600)
+
+    text = TrayIcon._refusal_text(SimpleNamespace(manager=manager))[:255]
+
+    assert config in text
+    assert "aw-client/aw-client.toml" in text
+    assert "restart ActivityWatch." in text
