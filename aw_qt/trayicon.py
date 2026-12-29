@@ -364,6 +364,8 @@ class TrayIcon(QSystemTrayIcon):
         self._support_action: Optional[QAction] = None
         self._gnome_action: Optional[QAction] = None
         self._support_network = QNetworkAccessManager(self)
+        # Without a reference, garbage collection drops a request before its answer
+        self._dashboard_replies: List[QNetworkReply] = []
         self._support_reply: Optional[QNetworkReply] = None
         self._notify_reply: Optional[QNetworkReply] = None
         self._notify_generation = 0
@@ -704,6 +706,7 @@ class TrayIcon(QSystemTrayIcon):
         if reply is None:
             open_webui(root)
             return
+        self._dashboard_replies.append(reply)
         # A total deadline also bounds a server that slowly trickles bytes.
         deadline = QtCore.QTimer(reply)
         deadline.setSingleShot(True)
@@ -715,13 +718,17 @@ class TrayIcon(QSystemTrayIcon):
             status = reply.attribute(
                 QNetworkRequest.Attribute.HttpStatusCodeAttribute
             )
+            error = reply.error()
             code = None
-            if status == 200 and reply.error() == QNetworkReply.NetworkError.NoError:
+            if status == 200 and error == QNetworkReply.NetworkError.NoError:
                 code = _parse_dashboard_code(reply.read(DASHBOARD_CODE_MAX_BYTES))
-            reply.deleteLater()
             if code:
                 open_webui(f"{root}/#code={code}")
-            elif status in (404, 405):
+            elif error in (
+                # HTTP 404 and 405, received completely
+                QNetworkReply.NetworkError.ContentNotFoundError,
+                QNetworkReply.NetworkError.ContentOperationNotPermittedError,
+            ):
                 logger.info("The server is too old for one-time dashboard codes")
                 open_webui(_token_url(address, self.port, key))
             else:
@@ -730,6 +737,8 @@ class TrayIcon(QSystemTrayIcon):
                     "Could not get a one-time dashboard code (HTTP status %s)", status
                 )
                 open_webui(root)
+            self._dashboard_replies.remove(reply)
+            reply.deleteLater()
 
         reply.finished.connect(finished)
 

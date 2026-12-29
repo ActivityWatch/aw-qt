@@ -3,6 +3,7 @@
 The API key itself must not end up in the browser's command line and history.
 """
 
+import gc
 import json
 import logging
 import socket
@@ -229,6 +230,15 @@ def test_a_proxy_never_sees_the_key(app, server, make_tray, opened):
         proxy.close()
 
 
+def test_garbage_collection_does_not_lose_the_click(app, server, make_tray, opened):
+    tray = make_tray(server.port)
+    click_menu(tray)
+    gc.collect()
+    spin_until(app, lambda: opened)
+    assert opened == [f"{server.url}/#code=code1"]
+    assert tray._dashboard_replies == []
+
+
 def test_no_answer_neither_blocks_the_tray_nor_waits_forever(
     app, server, make_tray, opened, monkeypatch
 ):
@@ -244,6 +254,28 @@ def test_no_answer_neither_blocks_the_tray_nor_waits_forever(
     assert opened == []
     spin_until(app, lambda: opened)
     assert opened == [server.url]
+
+
+def test_a_404_that_never_ends_does_not_reveal_the_key(
+    app, make_tray, opened, monkeypatch
+):
+    monkeypatch.setattr(trayicon, "DASHBOARD_CODE_TIMEOUT_MS", 400)
+    with socket.create_server(("127.0.0.1", 0)) as sock:
+        port = sock.getsockname()[1]
+        connections = []
+
+        def answer():
+            conn, _ = sock.accept()
+            connections.append(conn)
+            conn.recv(4096)
+            conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 10\r\n\r\nabc")
+
+        threading.Thread(target=answer, daemon=True).start()
+        click_menu(make_tray(port))
+        spin_until(app, lambda: opened)
+        for conn in connections:
+            conn.close()
+    assert opened == [f"http://127.0.0.1:{port}"]
 
 
 def test_nothing_listening_opens_the_plain_address(app, make_tray, opened):
