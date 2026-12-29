@@ -31,6 +31,7 @@ from . import autostart
 from .config import (
     SERVER_MODULES,
     child_environment,
+    config_folder,
     dashboard_auth,
     persist_module_autostart,
 )
@@ -597,6 +598,14 @@ class TrayIcon(QSystemTrayIcon):
             url = f"http://{host}:{self.port}?" + urlencode({"token": key})
         open_webui(url)
 
+    def _config_folder(self) -> str:
+        return config_folder(
+            rust_server=any(
+                module.name == "aw-server-rust" and module.started
+                for module in self.manager.modules
+            )
+        )
+
     def on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self._open_dashboard()
@@ -638,7 +647,7 @@ class TrayIcon(QSystemTrayIcon):
             "Open log folder", lambda: open_dir(aw_core.dirs.get_log_dir(None))
         )
         menu.addAction(
-            "Open config folder", lambda: open_dir(aw_core.dirs.get_config_dir(None))
+            "Open config folder", lambda: open_dir(self._config_folder())
         )
 
         if NOTIFY_MODULE in [m.name for m in self.manager.modules]:
