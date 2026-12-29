@@ -503,6 +503,13 @@ class TestMacosBackend:
 class TestWindowsBackend:
     """The registry/filesystem leaves are mocked; this tests the precedence logic."""
 
+    @pytest.fixture(autouse=True)
+    def for_all_users(self):
+        with patch.object(
+            autostart, "_windows_starts_for_all_users", return_value=False
+        ) as starts:
+            yield starts
+
     def test_enabled_via_run_key(self):
         with patch.object(autostart, "_windows_startup_shortcut", return_value=None):
             with patch.object(
@@ -564,6 +571,30 @@ class TestWindowsBackend:
                 autostart._windows_disable()
                 autostart._windows_disable()
                 assert not autostart._windows_is_enabled()
+
+    def test_installed_for_all_users(self, for_all_users, monkeypatch):
+        """Installed as SYSTEM: on, not started twice, and not ours to turn off."""
+        for_all_users.return_value = True
+        with (
+            patch.object(autostart, "_windows_startup_shortcut", return_value=None),
+            patch.object(autostart, "_windows_run_value", return_value=None),
+            patch.object(autostart, "_windows_set_run_value") as set_value,
+            patch.object(autostart, "_windows_delete_run_value") as del_value,
+        ):
+            assert autostart._windows_is_enabled()
+            autostart._windows_enable()
+            set_value.assert_not_called()
+            with pytest.raises(autostart.AutostartError, match="administrator"):
+                autostart._windows_disable()
+            # An entry of their own is gone all the same
+            del_value.assert_called_once()
+
+            # The shortcut starts the default profile only
+            monkeypatch.setenv("AW_PROFILE", "research")
+            assert not autostart._windows_is_enabled()
+            autostart._windows_enable()
+            set_value.assert_called_once()
+            autostart._windows_disable()
 
 
 class TestProfileAwareEntries:
