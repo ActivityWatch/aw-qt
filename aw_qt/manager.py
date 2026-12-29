@@ -943,7 +943,7 @@ class Manager:
         # releasing _notify_lock.
         self._starting: Dict[str, Tuple[Module, object]] = {}
         self._status_errors: Set[Module] = set()
-        # The server somebody last asked for, in autostart_modules or the menu.
+        # The last server that successfully started, even after it is stopped.
         self._chosen_server: Optional[str] = None
 
         self.discover_modules()
@@ -1069,8 +1069,6 @@ class Manager:
         if claim is None:
             return
         module, request = claim
-        if module.name in SERVER_MODULES:
-            self._chosen_server = module.name
         with self._notify_lock:
             if self._starting.get(module.name) is not request or self._shutting_down:
                 return
@@ -1110,6 +1108,9 @@ class Manager:
 
         try:
             module.start(self.testing, launch_guard=launch_guard)
+            with self._notify_lock:
+                if module.name in SERVER_MODULES and module.started:
+                    self._chosen_server = module.name
         finally:
             with self._notify_lock:
                 if self._starting.get(module.name) is request:

@@ -135,3 +135,76 @@ def test_open_config_folder_without_a_server(local_appdata, manager):
     manager.autostart([])
 
     assert shown_folder(manager) == local_appdata / "activitywatch/activitywatch"
+
+
+@pytest.mark.parametrize("entrypoint", ["start", "toggle", "autostart", "restart"])
+@pytest.mark.parametrize("failure", ["launch-error", "external-refusal"])
+def test_unsuccessful_start_keeps_the_last_servers_config_folder(
+    local_appdata, monkeypatch, entrypoint, failure
+):
+    with patch.object(Manager, "discover_modules"):
+        manager = Manager()
+    python, rust = manager.modules = [
+        Module(name, Path("/bundled") / name, "bundled")
+        for name in ("aw-server", "aw-server-rust")
+    ]
+    monkeypatch.setattr("subprocess.STARTUPINFO", MagicMock(), raising=False)
+    monkeypatch.setattr("subprocess.STARTF_USESHOWWINDOW", 1, raising=False)
+    process = MagicMock(returncode=None)
+    process.terminate.side_effect = lambda: setattr(process, "returncode", 0)
+    with patch.object(Module, "_probe_external_server", return_value=False), patch(
+        "subprocess.Popen", return_value=process
+    ):
+        manager.start("aw-server")
+        manager.toggle(python)
+    assert not python.started
+    expected = local_appdata / "activitywatch/activitywatch"
+    assert shown_folder(manager) == expected
+
+    with patch.object(
+        Module, "_probe_external_server", return_value=failure == "external-refusal"
+    ), patch.object(Module, "_refusal_reason", return_value="different datastore"), patch(
+        "subprocess.Popen", side_effect=OSError("executable missing")
+    ):
+        rust._external_server_port = 5600
+        if entrypoint == "autostart":
+            manager.autostart([rust.name])  # Logs launch errors rather than raising.
+        else:
+            def launch():
+                if entrypoint == "start":
+                    manager.start(rust.name)
+                else:
+                    getattr(manager, entrypoint)(rust)
+
+            if failure == "launch-error":
+                with pytest.raises(OSError, match="executable missing"):
+                    launch()
+            else:
+                launch()
+
+    assert not rust.started
+    assert manager.server_name == python.name
+    assert shown_folder(manager) == expected
+
+
+@pytest.mark.parametrize("cancel", ["superseded", "shutdown", "blocked"])
+def test_cancelled_start_keeps_the_last_servers_config_folder(
+    local_appdata, manager, cancel
+):
+    python, rust = manager.modules
+    manager.start(python.name)
+    manager.toggle(python)
+    with manager._notify_lock:
+        claim = manager._take_start_locked(rust.name)
+        assert claim is not None
+        if cancel == "superseded":
+            manager._starting.pop(rust.name)
+        elif cancel == "shutdown":
+            manager._shutting_down = True
+        else:
+            rust.foreign_server_port = 5600
+    manager._spawn_claimed(claim)
+
+    assert not rust.started
+    assert manager.server_name == python.name
+    assert shown_folder(manager) == local_appdata / "activitywatch/activitywatch"
