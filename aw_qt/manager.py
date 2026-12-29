@@ -943,7 +943,9 @@ class Manager:
         # releasing _notify_lock.
         self._starting: Dict[str, Tuple[Module, object]] = {}
         self._status_errors: Set[Module] = set()
-        # The last server that successfully started, even after it is stopped.
+        # The server whose settings the user would want to see: the last one that
+        # started, even after it is stopped, or that was refused, since the
+        # refusal message asks for another port. Until then, the first one tried.
         self._chosen_server: Optional[str] = None
 
         self.discover_modules()
@@ -958,7 +960,10 @@ class Manager:
 
     @property
     def server_name(self) -> Optional[str]:
-        """The server in use or, while none is, the last one that was started."""
+        """The server in use or, while none is, the last one started or refused.
+
+        If there is none either, the first one that aw-qt tried to start.
+        """
         in_use = [
             m.name for m in self.modules if m.name in SERVER_MODULES and m.started
         ]
@@ -1108,11 +1113,14 @@ class Manager:
 
         try:
             module.start(self.testing, launch_guard=launch_guard)
-            with self._notify_lock:
-                if module.name in SERVER_MODULES and module.started:
-                    self._chosen_server = module.name
         finally:
             with self._notify_lock:
+                if module.name in SERVER_MODULES and (
+                    module.started
+                    or module.foreign_server_port is not None
+                    or self._chosen_server is None
+                ):
+                    self._chosen_server = module.name
                 if self._starting.get(module.name) is request:
                     self._starting.pop(module.name, None)
                 self._stop_refused_dependents()

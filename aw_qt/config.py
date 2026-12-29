@@ -170,10 +170,11 @@ def config_folder(rust_server: bool) -> str:
     With aw-server-rust on Windows that is the parent of aw-core's config dir:
     it holds the server's folder and, one level down, everybody else's.
     """
-    config_dir = dirs.get_config_dir(None)
-    if rust_server and sys.platform == "win32":
-        return os.path.dirname(_rust_config_dir())
-    return config_dir
+    with _spawn_env_lock:  # a start in the background may be rewriting AW_PROFILE
+        config_dir = dirs.get_config_dir(None)
+        if rust_server and sys.platform == "win32":
+            return os.path.dirname(_rust_config_dir())
+        return config_dir
 
 
 def _shared_root_rust_config(profile: str) -> str:

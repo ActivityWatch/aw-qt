@@ -1,6 +1,7 @@
 """aw-server-rust and aw-core keep settings in different folders on Windows."""
 
 import sys
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -8,7 +9,13 @@ from unittest.mock import MagicMock, patch
 import platformdirs
 import pytest
 
-from aw_qt.config import _read_server_rust_host, _read_server_rust_port, dashboard_auth
+from aw_qt.config import (
+    _read_server_rust_host,
+    _read_server_rust_port,
+    _with_profile_env,
+    config_folder,
+    dashboard_auth,
+)
 from aw_qt.manager import Manager, Module
 from aw_qt.trayicon import TrayIcon
 
@@ -137,10 +144,23 @@ def test_open_config_folder_without_a_server(local_appdata, manager):
     assert shown_folder(manager) == local_appdata / "activitywatch/activitywatch"
 
 
+def test_config_folder_waits_for_a_lookup_in_another_profile(
+    local_appdata, monkeypatch
+):
+    monkeypatch.setenv("AW_PROFILE", "research")
+    with ThreadPoolExecutor(1) as pool:
+        with _with_profile_env("default"):
+            shown = pool.submit(config_folder, True)
+            wait([shown], timeout=0.2)
+
+        assert shown.result(timeout=5) == str(local_appdata / "activitywatch-research")
+
+
 @pytest.mark.parametrize("entrypoint", ["start", "toggle", "autostart", "restart"])
 @pytest.mark.parametrize("failure", ["launch-error", "external-refusal"])
-def test_unsuccessful_start_keeps_the_last_servers_config_folder(
-    local_appdata, monkeypatch, entrypoint, failure
+@pytest.mark.parametrize("python_ran", [True, False], ids=["after-python", "first"])
+def test_config_folder_after_an_unsuccessful_start(
+    local_appdata, monkeypatch, entrypoint, failure, python_ran
 ):
     with patch.object(Manager, "discover_modules"):
         manager = Manager()
@@ -155,11 +175,11 @@ def test_unsuccessful_start_keeps_the_last_servers_config_folder(
     with patch.object(Module, "_probe_external_server", return_value=False), patch(
         "subprocess.Popen", return_value=process
     ):
-        manager.start("aw-server")
-        manager.toggle(python)
+        if python_ran:
+            manager.start("aw-server")
+            manager.toggle(python)
     assert not python.started
-    expected = local_appdata / "activitywatch/activitywatch"
-    assert shown_folder(manager) == expected
+    assert shown_folder(manager) == local_appdata / "activitywatch/activitywatch"
 
     with patch.object(
         Module, "_probe_external_server", return_value=failure == "external-refusal"
@@ -183,8 +203,13 @@ def test_unsuccessful_start_keeps_the_last_servers_config_folder(
                 launch()
 
     assert not rust.started
-    assert manager.server_name == python.name
-    assert shown_folder(manager) == expected
+    if python_ran and failure == "launch-error":
+        assert manager.server_name == python.name
+        assert shown_folder(manager) == local_appdata / "activitywatch/activitywatch"
+    else:
+        # The refusal message asks for another port in this server's config.
+        assert manager.server_name == rust.name
+        assert shown_folder(manager) == local_appdata / "activitywatch"
 
 
 @pytest.mark.parametrize("cancel", ["superseded", "shutdown", "blocked"])
