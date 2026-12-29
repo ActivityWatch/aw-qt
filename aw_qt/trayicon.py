@@ -332,6 +332,8 @@ class TrayIcon(QSystemTrayIcon):
     def _refusal_text(self) -> str:
         # Windows cuts tray messages after 255 characters, so what to do comes
         # first. On a first start the files don't exist yet: say what goes in.
+        # Otherwise they have the [server] line already (aw-core writes it), and
+        # a second one makes the file invalid, which stops every watcher.
         port = self.manager.foreign_server_port
         assert port is not None
         free = port + 1 if port < 65535 else port - 1
@@ -340,7 +342,7 @@ class TrayIcon(QSystemTrayIcon):
         if any(
             m.name == "aw-server-rust" and m.foreign_server_port for m in self.manager.modules
         ):
-            write = f"port = {free}\ninto aw-server-rust/{rust_file}, and\n{client}"
+            write = f"port = {free}\nat the top of aw-server-rust/{rust_file}, and\n{client}"
         elif server_table == client_table:
             write = (
                 f'[{server_table}]\nport = "{free}"\n'
@@ -352,9 +354,9 @@ class TrayIcon(QSystemTrayIcon):
                 f"into aw-server/aw-server.toml, and\n{client}"
             )
         return (
-            f"Port {port} is in use, maybe by another user of this computer. "
-            f"To record here, open the config folder and write\n{write}\n"
-            "Restart ActivityWatch.\n\n"
+            f"Port {port} is in use, maybe by another user. "
+            f"In the config folder, write\n{write}\n"
+            "If [...] is there, put port below it. Then restart.\n\n"
             "If you use that server on purpose, remove the server from "
             "autostart_modules in the aw-qt config."
         )

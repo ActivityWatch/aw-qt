@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 import aw_core.dirs
 import pytest
+from aw_core.config import _comment_out_toml
 
 from aw_qt.config import _read_server_port, _with_profile_env
 from aw_qt.manager import Manager, Module, NOTIFY_MODULE, _local_server_device_ids
@@ -403,17 +404,30 @@ def test_message_names_the_settings_that_are_read(
     client = f'[{client_table}]\nport = "{port + 1}"\n'
     if server_table is None:
         server_text = f"port = {port + 1}\n"
-        assert f"write\n{server_text}into {server_file}, and\n{client}" in text
+        assert f"write\n{server_text}at the top of {server_file}, and\n{client}" in text
     else:
         server_text = f'[{server_table}]\nport = "{port + 1}"\n'
         assert f"write\n{server_text}into {server_file}" in text
         assert client in text
     assert "aw-client/aw-client.toml." in text
-    assert "Restart ActivityWatch." in text
+    assert "If [...] is there, put port below it. Then restart." in text
 
     # Doing what it says moves this profile's server.
     with _with_profile_env(profile):
         path = Path(aw_core.dirs.get_config_dir(None)) / server_file
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(server_text)
+    assert _read_server_port(profile, [server]) == port + 1
+
+    # So it does in a file that is there already. aw-core comments out the keys
+    # of the default one, not the tables, and a second [server] is an error.
+    if server_table is None:
+        path.write_text(server_text + '[auth]\napi_key = "secret"\n')
+    else:
+        header, port_line = server_text.splitlines(keepends=True)
+        default = _comment_out_toml(
+            '[server]\nport = "5600"\n\n[server-testing]\nport = "5666"\n'
+        )
+        assert header in default
+        path.write_text(default.replace(header, header + port_line))
     assert _read_server_port(profile, [server]) == port + 1
