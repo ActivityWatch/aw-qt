@@ -181,13 +181,17 @@ def test_a_server_without_codes_gets_the_key_in_the_address(
         (200, "{}"),
         (200, "[]"),
         (200, "not json"),
-        (200, "[" * 4000),  # json.loads raises RecursionError, not ValueError
-        (200, "[" * 100000),
-        (200, json.dumps({"code": "abc", "padding": "x" * 5000})),
+        # json.loads raises RecursionError here, not ValueError. The ids are short
+        # because pytest puts them in an environment variable, which Windows limits.
+        pytest.param(200, "[" * 4000, id="nested"),
+        pytest.param(200, "[" * 100000, id="nested-and-long"),
+        pytest.param(
+            200, json.dumps({"code": "abc", "padding": "x" * 5000}), id="long"
+        ),
         (200, '{"code": ""}'),
         (200, '{"code": 5}'),
         (200, '{"code": "a&b=c"}'),
-        (200, json.dumps({"code": "a" * 129})),
+        pytest.param(200, json.dumps({"code": "a" * 129}), id="long-code"),
     ],
 )
 def test_other_failures_do_not_reveal_the_key(
