@@ -10,8 +10,13 @@ Use `--profile NAME` to run an isolated named instance. Enabling **Start at logi
 from that instance's tray registers the same profile-specific launch command.
 
 When using `aw-server-rust` with opt-in `[auth].api_key`, **Open Dashboard**
-and a tray double-click pass the matching profile's key to the web UI's token
-bootstrap. The key is read when opening the dashboard, not stored in the tray URL.
+and a tray double-click sign the browser in. Each time, aw-qt asks the server for a
+one-time code with the matching profile's key (`POST /api/0/auth/code`) and opens
+`/#code=...`; the web UI exchanges the code for the key. A code works once and expires
+after 30 seconds, so the key is not in the browser's command line or history. Only a
+server without that endpoint (HTTP 404 or 405) still gets `?token=<key>`. After any
+other failure, or no answer within 2 seconds, the dashboard opens without either and
+asks for the key. The key is read when opening the dashboard, not stored in the tray.
 The Rust server must be the only started server backend, be a live child owned
 by this launcher (not a listener adopted through the public health probe), and
 its configured loopback port must match the tray destination. Authenticated URLs
@@ -37,6 +42,7 @@ token-bootstrapped.
 This does not enable authentication automatically or make separate ports a
 security boundary between OS users. Treat a dashboard bootstrap URL as a secret:
 it is briefly passed to the OS/browser opener and can be visible in process
-arguments before the web UI removes it from the address bar.
+arguments before the web UI removes it from the address bar. With `?token=` that is
+the key itself; with `#code=` it is a code that is worthless once the page has loaded.
 
 For instructions how to build, see `Makefile`.

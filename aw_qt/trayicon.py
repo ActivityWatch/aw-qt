@@ -19,7 +19,12 @@ from urllib.parse import urlencode
 import aw_core
 from PyQt6 import QtCore
 from PyQt6.QtGui import QAction, QIcon
-from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PyQt6.QtNetwork import (
+    QNetworkAccessManager,
+    QNetworkProxy,
+    QNetworkReply,
+    QNetworkRequest,
+)
 from PyQt6.QtWidgets import (
     QApplication,
     QDialog,
@@ -138,8 +143,8 @@ def get_env() -> Dict[str, str]:
 
 def _open_with_webbrowser(url: str) -> None:
     # Runs on a worker thread, where a Qt dialog is not safe: log the failure.
-    # The query string can carry the dashboard API key: keep it out of the log.
-    safe_url = url.split("?", 1)[0]
+    # The dashboard URL can carry the API key or a one-time code: keep it out of the log.
+    safe_url = url.split("?", 1)[0].split("#", 1)[0]
     try:
         # webbrowser has no env argument. Isolate it in a child so browsers
         # inherit get_env(), without racing other threads over os.environ.
@@ -183,6 +188,31 @@ def open_url(url: str) -> None:
             ).start()
             return
     webbrowser.open(url)
+
+
+# How long the server may take to answer before the dashboard opens without a code
+DASHBOARD_CODE_TIMEOUT_MS = 2000
+
+
+def _dashboard_root(address: str, port: int) -> str:
+    host = f"[{address}]" if ":" in address else address
+    return f"http://{host}:{port}"
+
+
+def _token_url(address: str, port: int, key: str) -> str:
+    return f"{_dashboard_root(address, port)}?" + urlencode({"token": key})
+
+
+def _parse_dashboard_code(body: bytes) -> Optional[str]:
+    """The one-time code in the server's answer, if it can go into a URL as it is."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    code = data.get("code") if isinstance(data, dict) else None
+    if isinstance(code, str) and len(code) <= 128 and code.isascii() and code.isalnum():
+        return code
+    return None
 
 
 # Log, don't print, in tray actions: once the terminal that started aw-qt has been
@@ -333,6 +363,11 @@ class TrayIcon(QSystemTrayIcon):
         self._support_action: Optional[QAction] = None
         self._gnome_action: Optional[QAction] = None
         self._support_network = QNetworkAccessManager(self)
+        # Carries the API key, so it must never go through a proxy
+        self._dashboard_network = QNetworkAccessManager(self)
+        self._dashboard_network.setProxy(
+            QNetworkProxy(QNetworkProxy.ProxyType.NoProxy)
+        )
         self._support_reply: Optional[QNetworkReply] = None
         self._notify_reply: Optional[QNetworkReply] = None
         self._notify_generation = 0
@@ -643,12 +678,64 @@ class TrayIcon(QSystemTrayIcon):
             if auth and callable(owned) and not owned():
                 # Launch identity is not listener ownership.
                 auth = None
-        url = self.root_url
         if auth:
-            address, key = auth
-            host = f"[{address}]" if ":" in address else address
-            url = f"http://{host}:{self.port}?" + urlencode({"token": key})
-        open_webui(url)
+            self._open_dashboard_with_code(*auth)
+        else:
+            open_webui(self.root_url)
+
+    def _open_dashboard_with_code(self, address: str, key: str) -> None:
+        """Open the dashboard with a new one-time code instead of the API key.
+
+        Other processes can read the browser's command line, and its history keeps
+        the address. A code works once and only for seconds. Asks asynchronously, so
+        a slow server never stalls the tray.
+        """
+        root = _dashboard_root(address, self.port)
+        request = QNetworkRequest(QtCore.QUrl(f"{root}/api/0/auth/code"))
+        # The type stubs don't know that PyQt takes bytes for a QByteArray
+        request.setRawHeader(
+            b"Authorization", b"Bearer " + key.encode("utf-8")  # type: ignore[arg-type]
+        )
+        request.setHeader(
+            QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json"
+        )
+        # Don't take the key to wherever a redirect points
+        request.setAttribute(
+            QNetworkRequest.Attribute.RedirectPolicyAttribute,
+            QNetworkRequest.RedirectPolicy.ManualRedirectPolicy,
+        )
+        reply = self._dashboard_network.post(request, QtCore.QByteArray())
+        if reply is None:
+            open_webui(root)
+            return
+        # A total deadline also bounds a server that slowly trickles bytes.
+        deadline = QtCore.QTimer(reply)
+        deadline.setSingleShot(True)
+        deadline.timeout.connect(reply.abort)
+        deadline.start(DASHBOARD_CODE_TIMEOUT_MS)
+
+        def finished() -> None:
+            deadline.stop()
+            status = reply.attribute(
+                QNetworkRequest.Attribute.HttpStatusCodeAttribute
+            )
+            code = None
+            if status == 200 and reply.error() == QNetworkReply.NetworkError.NoError:
+                code = _parse_dashboard_code(reply.readAll().data())
+            reply.deleteLater()
+            if code:
+                open_webui(f"{root}/#code={code}")
+            elif status in (404, 405):
+                logger.info("The server is too old for one-time dashboard codes")
+                open_webui(_token_url(address, self.port, key))
+            else:
+                # The dashboard then asks for the key, or shows what is wrong
+                logger.warning(
+                    "Could not get a one-time dashboard code (HTTP status %s)", status
+                )
+                open_webui(root)
+
+        reply.finished.connect(finished)
 
     def _config_folder(self) -> str:
         return config_folder(self.manager.server_name == "aw-server-rust")

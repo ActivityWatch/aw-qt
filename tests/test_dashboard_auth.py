@@ -13,7 +13,7 @@ from unittest.mock import patch
 import pytest
 from aw_core import dirs
 from aw_qt.config import _rust_config_dir, _with_profile_env, dashboard_auth
-from aw_qt.trayicon import TrayIcon
+from aw_qt.trayicon import TrayIcon, _token_url
 from aw_qt.manager import DASHBOARD_INFO_MAX_BYTES, Module
 
 
@@ -52,6 +52,10 @@ def open_dashboard(profile="default", port=5601, modules=None, starting=None):
         ),
     )
     with patch("aw_qt.trayicon.open_webui") as opened:
+        # As with a server that has no one-time codes (see test_dashboard_code)
+        tray._open_dashboard_with_code = lambda address, key: opened(
+            _token_url(address, port, key)
+        )
         TrayIcon._open_dashboard(tray)
     return opened.call_args.args[0]
 
