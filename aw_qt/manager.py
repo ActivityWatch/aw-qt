@@ -943,6 +943,8 @@ class Manager:
         # releasing _notify_lock.
         self._starting: Dict[str, Tuple[Module, object]] = {}
         self._status_errors: Set[Module] = set()
+        # The server somebody last asked for, in autostart_modules or the menu.
+        self._chosen_server: Optional[str] = None
 
         self.discover_modules()
 
@@ -953,6 +955,16 @@ class Manager:
     @property
     def modules_bundled(self) -> List[Module]:
         return [m for m in self.modules if m.type == "bundled"]
+
+    @property
+    def server_name(self) -> Optional[str]:
+        """The server in use or, while none is, the last one that was started."""
+        in_use = [
+            m.name for m in self.modules if m.name in SERVER_MODULES and m.started
+        ]
+        if in_use and self._chosen_server not in in_use:
+            return in_use[0]
+        return self._chosen_server
 
     def discover_modules(self) -> None:
         # These should always be bundled with aw-qt
@@ -1057,6 +1069,8 @@ class Manager:
         if claim is None:
             return
         module, request = claim
+        if module.name in SERVER_MODULES:
+            self._chosen_server = module.name
         with self._notify_lock:
             if self._starting.get(module.name) is not request or self._shutting_down:
                 return

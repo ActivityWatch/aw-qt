@@ -3,11 +3,13 @@
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import platformdirs
 import pytest
 
 from aw_qt.config import _read_server_rust_host, _read_server_rust_port, dashboard_auth
+from aw_qt.manager import Manager, Module
 from aw_qt.trayicon import TrayIcon
 
 SETTINGS = 'address = "{}"\nport = {}\n[auth]\napi_key = "{}"\n'
@@ -64,6 +66,31 @@ def test_no_empty_folder_is_left_where_the_server_does_not_look(local_appdata):
     assert not list(local_appdata.rglob("aw-server-rust"))
 
 
+@pytest.fixture
+def manager(monkeypatch):
+    """Both servers are installed, as in the bundle, and neither is running."""
+
+    def start(module, testing, launch_guard=None):
+        process = MagicMock(returncode=None)
+        process.terminate.side_effect = lambda: setattr(process, "returncode", 0)
+        module._process = process
+        module.started = True
+
+    monkeypatch.setattr(Module, "start", start)
+    with patch.object(Manager, "discover_modules"):
+        manager = Manager()
+    manager.modules = [
+        Module(name, Path("/bundled") / name, "bundled")
+        for name in ("aw-server", "aw-server-rust")
+    ]
+    return manager
+
+
+def shown_folder(manager) -> Path:
+    return Path(TrayIcon._config_folder(SimpleNamespace(manager=manager)))
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["running", "stopped"])
 @pytest.mark.parametrize(
     "server, platform, folder",
     [
@@ -73,16 +100,38 @@ def test_no_empty_folder_is_left_where_the_server_does_not_look(local_appdata):
     ],
 )
 def test_open_config_folder_leads_to_the_servers_settings(
-    local_appdata, monkeypatch, server, platform, folder
+    local_appdata, monkeypatch, manager, server, platform, folder, stopped
 ):
     monkeypatch.setattr(sys, "platform", platform)
-    modules = [
-        SimpleNamespace(name=name, started=name == server)
-        for name in ("aw-server", "aw-server-rust")
-    ]
-    tray = SimpleNamespace(manager=SimpleNamespace(modules=modules))
+    manager.autostart([server])
+    if stopped:  # to edit its settings
+        assert manager.toggle(manager.resolve(server)) is False
 
-    shown = Path(TrayIcon._config_folder(tray))
+    shown = shown_folder(manager)
 
     assert shown == local_appdata / folder
     assert shown.is_dir()
+
+
+def test_open_config_folder_follows_a_change_of_server_in_the_menu(
+    local_appdata, manager
+):
+    python, rust = manager.modules
+    manager.autostart(["aw-server"])
+
+    manager.toggle(python)
+    manager.toggle(rust)
+    manager.toggle(rust)
+    assert shown_folder(manager) == local_appdata / "activitywatch"
+
+    # A server that is running counts more than one that was stopped later.
+    manager.toggle(python)
+    manager.toggle(rust)
+    manager.toggle(rust)
+    assert shown_folder(manager) == local_appdata / "activitywatch/activitywatch"
+
+
+def test_open_config_folder_without_a_server(local_appdata, manager):
+    manager.autostart([])
+
+    assert shown_folder(manager) == local_appdata / "activitywatch/activitywatch"

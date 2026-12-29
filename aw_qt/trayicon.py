@@ -599,12 +599,7 @@ class TrayIcon(QSystemTrayIcon):
         open_webui(url)
 
     def _config_folder(self) -> str:
-        return config_folder(
-            rust_server=any(
-                module.name == "aw-server-rust" and module.started
-                for module in self.manager.modules
-            )
-        )
+        return config_folder(self.manager.server_name == "aw-server-rust")
 
     def on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
