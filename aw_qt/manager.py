@@ -448,8 +448,8 @@ def _server_data_roots(appname: str) -> Set[Path]:
     }
 
 
-def _local_server_device_ids(profile: str) -> Set[str]:
-    """``device_id``s of this user's own server datastores for ``profile``.
+def _local_server_device_id_owners(profile: str) -> Dict[str, Set[str]]:
+    """Map each local server datastore ``device_id`` to its owning server module(s).
 
     Read-only: unlike aw_core.dirs.get_data_dir() this never creates
     directories, so probing does not leave empty datastores behind.
@@ -458,7 +458,7 @@ def _local_server_device_ids(profile: str) -> Set[str]:
 
     with _with_profile_env(profile):
         appname = aw_core.dirs._get_appname()
-    ids: Set[str] = set()
+    owners: Dict[str, Set[str]] = {}
     for root in _server_data_roots(appname):
         for server in SERVER_MODULES:
             try:
@@ -466,16 +466,41 @@ def _local_server_device_ids(profile: str) -> Set[str]:
             except (OSError, UnicodeDecodeError):
                 continue
             if device_id:
-                ids.add(device_id)
-    return ids
+                owners.setdefault(device_id, set()).add(server)
+    return owners
 
 
-def _own_device_ids(testing: bool) -> Set[str]:
+def _local_server_device_ids(profile: str) -> Set[str]:
+    """``device_id``s of this user's own server datastores for ``profile``.
+
+    Read-only: unlike aw_core.dirs.get_data_dir() this never creates
+    directories, so probing does not leave empty datastores behind.
+    """
+    return set(_local_server_device_id_owners(profile))
+
+
+def _own_device_id_owners(testing: bool) -> Dict[str, Set[str]]:
     from .config import _spawn_env_lock
     from .profile import profile_from_env
 
     with _spawn_env_lock:
-        return _local_server_device_ids(profile_from_env(testing))
+        return _local_server_device_id_owners(profile_from_env(testing))
+
+
+def _own_device_ids(testing: bool) -> Set[str]:
+    return set(_own_device_id_owners(testing))
+
+
+def _identify_adopted_server(
+    listener_id: Optional[str], local_owners: Dict[str, Set[str]]
+) -> Optional[str]:
+    """Return the unique server implementation owning ``listener_id``, or None."""
+    if not listener_id:
+        return None
+    owners = local_owners.get(listener_id)
+    if owners and len(owners) == 1:
+        return next(iter(owners))
+    return None
 
 
 def _listener_identity(
@@ -526,6 +551,8 @@ class Module:
         self._external_server: bool = False  # True if we detected an already-running server
         self._external_server_testing: bool = False
         self._external_server_port: Optional[int] = None
+        self._external_server_impl: Optional[str] = None
+        self._pending_external_server_impl: Optional[str] = None
         self._external_server_probe_cache: Optional[bool] = None
         self._external_server_probe_cache_at: float = 0.0
         # Port refused as foreign or unverifiable. Never cleared: the refusal
@@ -545,6 +572,17 @@ class Module:
     def adopted_external_server(self) -> bool:
         """True if this module is reusing an already-running server instead of its own."""
         return self._external_server
+
+    @property
+    def effective_server_name(self) -> Optional[str]:
+        """The server implementation this module represents.
+
+        For an adopted external server, returns the identified listener
+        implementation (or None when unidentified) instead of the launcher name.
+        """
+        if self._external_server:
+            return self._external_server_impl
+        return self.name
 
     def _get_server_port(self, testing: bool) -> Optional[int]:
         if self.name not in ("aw-server", "aw-server-rust"):
@@ -612,12 +650,17 @@ class Module:
         if identity is None:
             return "it gave no valid answer when asked whose datastore it serves"
         listener_id, listener_host = identity
-        local_ids = _own_device_ids(testing)
+        local_owners = _own_device_id_owners(testing)
+        local_ids = set(local_owners)
         if listener_id in local_ids:
+            self._pending_external_server_impl = _identify_adopted_server(
+                listener_id, local_owners
+            )
             return None
         if not local_ids:
             this_host = socket.gethostname().casefold()
             if not listener_id or (listener_host or "").casefold() != this_host:
+                self._pending_external_server_impl = None
                 return None
             return (
                 f"it runs on this computer, but its datastore (device_id "
@@ -725,6 +768,7 @@ class Module:
             port = self._external_server_port
             # Adopting another datastore's server would send this user's watcher
             # data into it (ActivityWatch/activitywatch#75).
+            self._pending_external_server_impl = None
             reason = self._refusal_reason(port, testing) if port is not None else None
             if reason:
                 with launch_guard() if launch_guard else nullcontext(True) as allowed:
@@ -747,6 +791,7 @@ class Module:
                 self.dashboard_endpoint = None
                 self._external_server = True
                 self._external_server_testing = testing
+                self._external_server_impl = self._pending_external_server_impl
                 self._external_server_probe_cache = True
                 self._external_server_probe_cache_at = monotonic()
                 self.started = True
@@ -841,6 +886,7 @@ class Module:
             )
             self._external_server = False
             self._external_server_testing = False
+            self._external_server_impl = None
             self._external_server_probe_cache = None
             self._external_server_probe_cache_at = 0.0
             self.started = False
@@ -1005,11 +1051,16 @@ class Manager:
         """The server in use or, while none is, the last one started or refused.
 
         If there is none either, the first one that aw-qt tried to start.
+        For an adopted external server whose implementation could not be
+        identified, returns None instead of guessing from the launcher name.
         """
-        in_use = [
-            m.name for m in self.modules if m.name in SERVER_MODULES and m.started
+        started_servers = [
+            m for m in self.modules if m.name in SERVER_MODULES and m.started
         ]
-        if in_use and self._chosen_server not in in_use:
+        if started_servers:
+            in_use = [m.effective_server_name for m in started_servers]
+            if self._chosen_server in in_use:
+                return self._chosen_server
             return in_use[0]
         return self._chosen_server
 
@@ -1178,7 +1229,7 @@ class Manager:
                     or module.foreign_server_port is not None
                     or self._chosen_server is None
                 ):
-                    self._chosen_server = module.name
+                    self._chosen_server = module.effective_server_name
                 if self._starting.get(module.name) is request:
                     self._starting.pop(module.name, None)
                 self._stop_refused_dependents()
