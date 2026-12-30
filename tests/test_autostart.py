@@ -590,7 +590,7 @@ class TestWindowsBackend:
             with pytest.raises(autostart.AutostartError, match="administrator"):
                 autostart._windows_disable()
             # An entry of their own is gone all the same
-            del_value.assert_called_once()
+            del_value.assert_called()
 
             # The shortcut starts the default profile only
             monkeypatch.setenv("AW_PROFILE", "research")
@@ -598,6 +598,34 @@ class TestWindowsBackend:
             autostart._windows_enable()
             set_value.assert_called_once()
             autostart._windows_disable()
+
+
+    def test_removes_the_second_start_of_an_earlier_version(
+        self, for_all_users, monkeypatch
+    ):
+        """Its menu said "off", so people ticked it and got a Run value."""
+        monkeypatch.delenv("AW_PROFILE", raising=False)
+        with (
+            patch.object(autostart, "_windows_startup_shortcut", return_value=None),
+            patch.object(autostart, "_windows_run_value", return_value="aw-qt.exe"),
+            patch.object(autostart, "_windows_delete_run_value") as del_value,
+        ):
+            # The only start: it stays
+            assert autostart._windows_is_enabled()
+            del_value.assert_not_called()
+
+            for_all_users.return_value = True
+            assert autostart._windows_is_enabled()
+            del_value.assert_called_once()
+
+            del_value.side_effect = autostart.AutostartError("read-only")
+            assert autostart._windows_is_enabled()
+
+            # The shortcut doesn't start this one, so its entry stays
+            del_value.reset_mock()
+            monkeypatch.setenv("AW_PROFILE", "research")
+            assert autostart._windows_is_enabled()
+            del_value.assert_not_called()
 
 
 class TestWindowsStartsForAllUsers:

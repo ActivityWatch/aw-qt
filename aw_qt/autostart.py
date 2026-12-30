@@ -589,18 +589,32 @@ def _windows_delete_startup_shortcut() -> None:
         raise AutostartError(f"Could not remove {shortcut}: {e}") from e
 
 
+def _windows_starts_via_shortcut() -> bool:
+    """Whether a shortcut of the installer starts the active profile.
+
+    Next to the one for all users, a Run value starts it a second time at each
+    login. Earlier versions wrote one, because they didn't see that shortcut,
+    so it is removed here.
+    """
+    if not _is_default_profile():
+        return False
+    if _windows_starts_for_all_users():
+        try:
+            _windows_delete_run_value()
+        except AutostartError as e:
+            logger.warning(f"Could not remove the second start at login: {e}")
+        return True
+    return _windows_startup_shortcut() is not None
+
+
 def _windows_is_enabled() -> bool:
-    if _is_default_profile() and (
-        _windows_startup_shortcut() is not None or _windows_starts_for_all_users()
-    ):
+    if _windows_starts_via_shortcut():
         return True
     return _windows_run_value() is not None
 
 
 def _windows_enable() -> None:
-    if _is_default_profile() and (
-        _windows_startup_shortcut() is not None or _windows_starts_for_all_users()
-    ):
+    if _windows_starts_via_shortcut():
         # The installer's shortcut belongs to the default profile. Adding its
         # Run key too would launch that profile twice.
         logger.info("Autostart already enabled via the Startup folder shortcut")
