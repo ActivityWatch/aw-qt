@@ -1094,6 +1094,11 @@ class Manager:
         )
         if name and started_here:
             return [name]
+        if name is None:
+            name = next(
+                (m.name for m in self.modules if m.name in SERVER_MODULES and m.started),
+                None,
+            )
         return sorted(ANY_SERVER, key=lambda server: server != name)
 
     def discover_modules(self) -> None:
