@@ -502,7 +502,6 @@ def test_overlapping_start_does_not_clobber_adopted_server_impl(
     """A stale overlapping Module.start() must not wipe the admitted thread's adopted impl."""
     import threading
     from contextlib import contextmanager
-    import aw_qt.manager as manager_mod
 
     mod = Module("aw-server", Path("/fake/aw-server"), "bundled")
     monkeypatch.setattr(Module, "_probe_external_server", lambda self, testing, timeout=1.0: True)
@@ -521,10 +520,9 @@ def test_overlapping_start_does_not_clobber_adopted_server_impl(
             assert release_stale.wait(timeout=5.0)
         return ("rust-device-id", "localhost")
 
-    monkeypatch.setattr(manager_mod, "_listener_identity", fake_listener_identity)
+    monkeypatch.setattr("aw_qt.manager._listener_identity", fake_listener_identity)
     monkeypatch.setattr(
-        manager_mod,
-        "_own_device_id_owners",
+        "aw_qt.manager._own_device_id_owners",
         lambda testing: {"rust-device-id": {"aw-server-rust"}},
     )
 
