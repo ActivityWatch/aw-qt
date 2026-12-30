@@ -392,3 +392,72 @@ def test_adopted_rust_server_non_windows_keeps_platform_folder(
     mgr.autostart(["aw-server"])
     assert mgr.server_name == "aw-server-rust"
     assert shown_folder(mgr) == local_appdata / "activitywatch/activitywatch"
+
+
+def _manager_with_both_servers() -> Manager:
+    with patch.object(Manager, "discover_modules"):
+        mgr = Manager()
+    mgr.modules = [
+        Module(name, Path("/bundled") / name, "bundled")
+        for name in ("aw-server", "aw-server-rust")
+    ]
+    return mgr
+
+
+def test_failed_launch_after_an_unidentified_adoption_keeps_the_default_folder(
+    fake_info_server, local_appdata, monkeypatch
+):
+    # An adopted listener nobody can identify has no config folder of its own,
+    # which is not the same as no server having been tried yet.
+    server = fake_info_server({"device_id": "remote-dev-1", "hostname": "other-host"})
+    mgr = _manager_with_both_servers()
+    monkeypatch.setattr(
+        Module, "_get_server_port", lambda self, testing: server.server_port
+    )
+    mgr.autostart(["aw-server"])
+    python = mgr.resolve("aw-server")
+    assert python.started and python.adopted_external_server
+    assert mgr.toggle(python) is False
+    assert shown_folder(mgr) == local_appdata / "activitywatch/activitywatch"
+
+    monkeypatch.setattr("subprocess.STARTUPINFO", MagicMock(), raising=False)
+    monkeypatch.setattr("subprocess.STARTF_USESHOWWINDOW", 1, raising=False)
+    with patch.object(Module, "_probe_external_server", return_value=False), patch(
+        "subprocess.Popen", side_effect=OSError("executable missing")
+    ):
+        with pytest.raises(OSError, match="executable missing"):
+            mgr.start("aw-server-rust")
+
+    assert not mgr.resolve("aw-server-rust").started
+    assert mgr.server_name is None
+    assert shown_folder(mgr) == local_appdata / "activitywatch/activitywatch"
+
+
+def test_adopted_server_that_stops_answering_keeps_its_config_folder(
+    fake_info_server, local_appdata, monkeypatch
+):
+    # The tray polls is_alive() before it decides to restart; in between, the
+    # folder must not flip to the configured server's.
+    payload = {"device_id": "rust-dev-1", "hostname": "my-host"}
+    server = fake_info_server(payload)
+    _write_device_id(local_appdata / "activitywatch", "aw-server-rust", "rust-dev-1")
+    mgr = _manager_with_both_servers()
+    monkeypatch.setattr(
+        Module, "_get_server_port", lambda self, testing: server.server_port
+    )
+    mgr.autostart(["aw-server"])
+    python = mgr.resolve("aw-server")
+    assert shown_folder(mgr) == local_appdata / "activitywatch"
+
+    server.shutdown()
+    server.server_close()
+    python._external_server_probe_cache_at = 0.0
+    assert python.is_alive() is False
+    assert python.started
+
+    assert mgr.server_name == "aw-server-rust"
+    assert shown_folder(mgr) == local_appdata / "activitywatch"
+
+    # Detaching it forgets the adoption; the configured server is shown again.
+    python.stop()
+    assert python.effective_server_name == "aw-server"

@@ -552,6 +552,10 @@ class Module:
         self._external_server_testing: bool = False
         self._external_server_port: Optional[int] = None
         self._external_server_impl: Optional[str] = None
+        # The adopted server stopped answering but the module is still meant to
+        # run: until it is stopped or launches its own process, it keeps
+        # standing for the listener it adopted.
+        self._adoption_lapsed: bool = False
         self._pending_external_server_impl: Optional[str] = None
         self._external_server_probe_cache: Optional[bool] = None
         self._external_server_probe_cache_at: float = 0.0
@@ -580,7 +584,7 @@ class Module:
         For an adopted external server, returns the identified listener
         implementation (or None when unidentified) instead of the launcher name.
         """
-        if self._external_server:
+        if self._external_server or self._adoption_lapsed:
             return self._external_server_impl
         return self.name
 
@@ -790,6 +794,7 @@ class Module:
                     return
                 self.dashboard_endpoint = None
                 self._external_server = True
+                self._adoption_lapsed = False
                 self._external_server_testing = testing
                 self._external_server_impl = self._pending_external_server_impl
                 self._external_server_probe_cache = True
@@ -865,6 +870,8 @@ class Module:
                 env=env,
             )
             self.dashboard_endpoint = endpoint
+            self._adoption_lapsed = False
+            self._external_server_impl = None
             self.started = True
 
     def stop(self) -> None:
@@ -916,6 +923,8 @@ class Module:
         self._last_process = self._process
         self._process = None
         self.started = False
+        self._adoption_lapsed = False
+        self._external_server_impl = None
 
     def toggle(self, testing: bool) -> bool:
         """Start the module if it isn't running, else stop it.
@@ -938,6 +947,7 @@ class Module:
             # cycles on the main thread when multiple checks happen close together.
             alive = self._probe_external_server_cached(self._external_server_testing)
             if not alive:
+                self._adoption_lapsed = True
                 self._external_server = False
                 self._external_server_testing = False
                 self._external_server_probe_cache = None
@@ -1035,6 +1045,9 @@ class Manager:
         # started, even after it is stopped, or that was refused, since the
         # refusal message asks for another port. Until then, the first one tried.
         self._chosen_server: Optional[str] = None
+        # None is a valid choice (an adopted server nobody could identify), so
+        # whether a server has been tried needs its own flag.
+        self._server_tried = False
 
         self.discover_modules()
 
@@ -1227,9 +1240,10 @@ class Manager:
                 if module.name in SERVER_MODULES and (
                     module.started
                     or module.foreign_server_port is not None
-                    or self._chosen_server is None
+                    or not self._server_tried
                 ):
                     self._chosen_server = module.effective_server_name
+                    self._server_tried = True
                 if self._starting.get(module.name) is request:
                     self._starting.pop(module.name, None)
                 self._stop_refused_dependents()
