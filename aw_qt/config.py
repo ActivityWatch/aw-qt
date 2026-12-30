@@ -416,6 +416,11 @@ def _read_aw_server_api_key(profile: str) -> Optional[str]:
         config_path = os.path.join(dirs.get_config_dir("aw-server"), "aw-server.toml")
         legacy_testing = _using_legacy_testing_root()
     section = f"server-{TESTING_PROFILE}" if legacy_testing else "server"
+    if _is_named_profile(profile) and not os.path.isfile(config_path):
+        config_path = os.path.join(
+            _shared_root_config_dir("aw-server"), "aw-server.toml"
+        )
+        section = f"server-{profile}"
     auth = (_raw_toml_section(config_path, section) or {}).get("auth")
     key = auth.get("api_key") if isinstance(auth, Mapping) else None
     # aw-server ignores a key that is not a string, too.
@@ -428,28 +433,38 @@ def _read_server_rust_api_key(profile: str) -> Optional[str]:
         config_dir = _rust_config_dir()
         legacy_testing = _using_legacy_testing_root()
     filename = f"config-{TESTING_PROFILE}.toml" if legacy_testing else "config.toml"
-    auth = _raw_toml_section(os.path.join(config_dir, filename), "auth") or {}
+    config_path = os.path.join(config_dir, filename)
+    if _is_named_profile(profile) and not os.path.isfile(config_path):
+        config_path = _shared_root_rust_config(profile)
+    auth = _raw_toml_section(config_path, "auth") or {}
     key = auth.get("api_key")
     return str(key) if isinstance(key, str) and key else None
 
 
-def server_api_key(profile: str, port: int) -> Optional[str]:
+def server_api_key(
+    profile: str, port: int, server: Optional[str] = None
+) -> Optional[str]:
     """The API key of this profile's local server on ``port``, if it has one.
 
-    aw-server-rust's config comes first, as in aw-client. Unlike
+    ``server`` is the module that aw-qt runs as the server. Without one, both
+    are tried, aw-server-rust's config first, as in aw-client. Unlike
     ``dashboard_auth`` this does not care which address the server listens on:
     awatcher reaches it on localhost.
     """
     default_port = 5666 if is_testing(profile) else 5600
     key = None
-    if (_read_server_rust_port(profile) or default_port) == port:
-        key = _read_server_rust_api_key(profile)
-    if key is None and (_read_aw_server_port(profile) or default_port) == port:
-        key = _read_aw_server_api_key(profile)
+    if server != "aw-server":
+        if (_read_server_rust_port(profile) or default_port) == port:
+            key = _read_server_rust_api_key(profile)
+    if key is None and server != "aw-server-rust":
+        if (_read_aw_server_port(profile) or default_port) == port:
+            key = _read_aw_server_api_key(profile)
     return key
 
 
-def awatcher_api_key(profile: str, port: int) -> Optional[str]:
+def awatcher_api_key(
+    profile: str, port: int, server: Optional[str] = None
+) -> Optional[str]:
     """The key aw-awatcher needs from us to record into our server on ``port``.
 
     awatcher itself only looks into the config of the default aw-server-rust.
@@ -470,7 +485,7 @@ def awatcher_api_key(profile: str, port: int) -> Optional[str]:
     # aw-qt passes --port, which wins over the config, only for other ports.
     if port == AWATCHER_DEFAULT_PORT and str(own.get("port", port)) != str(port):
         return None
-    return server_api_key(profile, port)
+    return server_api_key(profile, port, server)
 
 
 def _read_server_port(

@@ -516,6 +516,8 @@ class Module:
         self.dashboard_endpoint: Optional[Tuple[str, str, int]] = None
         # The port aw-qt's server uses, set by Manager.autostart.
         self.server_port: Optional[int] = None
+        # The server module it reports to, set by Manager before each start.
+        self.server_name: Optional[str] = None
         self._external_server: bool = False  # True if we detected an already-running server
         self._external_server_testing: bool = False
         self._external_server_port: Optional[int] = None
@@ -780,7 +782,7 @@ class Module:
                 if port != AWATCHER_DEFAULT_PORT:
                     exec_cmd.extend(["--port", str(port)])
                 # Not as an argument: other users can see those in `ps`.
-                api_key = awatcher_api_key(profile, port)
+                api_key = awatcher_api_key(profile, port, self.server_name)
                 if api_key:
                     env["AW_API_KEY"] = api_key
         # logger.debug("Running: {}".format(exec_cmd))
@@ -1146,6 +1148,7 @@ class Manager:
                     ) and module.started:
                         module.stop()
 
+        module.server_name = self.server_name
         try:
             module.start(self.testing, launch_guard=launch_guard)
         finally:
