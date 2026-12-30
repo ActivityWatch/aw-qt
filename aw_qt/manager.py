@@ -556,7 +556,6 @@ class Module:
         # run: until it is stopped or launches its own process, it keeps
         # standing for the listener it adopted.
         self._adoption_lapsed: bool = False
-        self._pending_external_server_impl: Optional[str] = None
         self._external_server_probe_cache: Optional[bool] = None
         self._external_server_probe_cache_at: float = 0.0
         # Port refused as foreign or unverifiable. Never cleared: the refusal
@@ -639,43 +638,54 @@ class Module:
         except (urllib.error.URLError, OSError):
             return False
 
-    def _refusal_reason(self, port: int, testing: bool) -> Optional[str]:
-        """Why the server already running on ``port`` must not be used, if so.
+    def _inspect_external_server(
+        self, port: int, testing: bool
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """Check whether the server on ``port`` may be adopted, and identify it.
 
-        A listener that gives no valid answer is always refused: it could be
-        anybody's. With a local datastore, so is one without a ``device_id``.
-        Without a datastore (first run), a server on this computer is another
-        account's; one that names another host (Docker, a tunnel) is there on
-        purpose.
+        Returns ``(refusal_reason, adopted_impl)``. A listener that gives no
+        valid answer is always refused: it could be anybody's. With a local
+        datastore, so is one without a ``device_id``. Without a datastore
+        (first run), a server on this computer is another account's; one that
+        names another host (Docker, a tunnel) is there on purpose.
         """
         # Ask first: the Python aw-server writes its device_id when it answers
         # this, so a server of this account has one to compare with afterwards.
         identity = _listener_identity(port)
         if identity is None:
-            return "it gave no valid answer when asked whose datastore it serves"
+            return (
+                "it gave no valid answer when asked whose datastore it serves",
+                None,
+            )
         listener_id, listener_host = identity
         local_owners = _own_device_id_owners(testing)
         local_ids = set(local_owners)
         if listener_id in local_ids:
-            self._pending_external_server_impl = _identify_adopted_server(
-                listener_id, local_owners
-            )
-            return None
+            return (None, _identify_adopted_server(listener_id, local_owners))
         if not local_ids:
             this_host = socket.gethostname().casefold()
             if not listener_id or (listener_host or "").casefold() != this_host:
-                self._pending_external_server_impl = None
-                return None
+                return (None, None)
             return (
                 f"it runs on this computer, but its datastore (device_id "
-                f"{listener_id}) is not this user's, so it is probably another user's"
+                f"{listener_id}) is not this user's, so it is probably another user's",
+                None,
             )
         if not listener_id:
-            return "it reports no device_id, so it can't be confirmed as this user's"
+            return (
+                "it reports no device_id, so it can't be confirmed as this user's",
+                None,
+            )
         return (
             f"it serves another datastore (device_id {listener_id}, this user's "
-            f"is {', '.join(sorted(local_ids))}), possibly another user's"
+            f"is {', '.join(sorted(local_ids))}), possibly another user's",
+            None,
         )
+
+    def _refusal_reason(self, port: int, testing: bool) -> Optional[str]:
+        """Why the server already running on ``port`` must not be used, if so."""
+        reason, _ = self._inspect_external_server(port, testing)
+        return reason
 
     def _probe_external_server_cached(self, testing: bool, max_age: float = 1.0) -> bool:
         now = monotonic()
@@ -772,8 +782,11 @@ class Module:
             port = self._external_server_port
             # Adopting another datastore's server would send this user's watcher
             # data into it (ActivityWatch/activitywatch#75).
-            self._pending_external_server_impl = None
-            reason = self._refusal_reason(port, testing) if port is not None else None
+            reason, adopted_impl = (
+                self._inspect_external_server(port, testing)
+                if port is not None
+                else (None, None)
+            )
             if reason:
                 with launch_guard() if launch_guard else nullcontext(True) as allowed:
                     if allowed:
@@ -800,7 +813,7 @@ class Module:
                 self._external_server = True
                 self._adoption_lapsed = False
                 self._external_server_testing = testing
-                self._external_server_impl = self._pending_external_server_impl
+                self._external_server_impl = adopted_impl
                 self._external_server_probe_cache = True
                 self._external_server_probe_cache_at = monotonic()
                 self.started = True

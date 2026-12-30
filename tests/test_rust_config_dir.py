@@ -183,7 +183,9 @@ def test_config_folder_after_an_unsuccessful_start(
 
     with patch.object(
         Module, "_probe_external_server", return_value=failure == "external-refusal"
-    ), patch.object(Module, "_refusal_reason", return_value="different datastore"), patch(
+    ), patch.object(
+        Module, "_inspect_external_server", return_value=("different datastore", None)
+    ), patch(
         "subprocess.Popen", side_effect=OSError("executable missing")
     ):
         rust._external_server_port = 5600
@@ -485,10 +487,67 @@ def test_refused_restart_after_a_lapsed_adoption_shows_the_launchers_folder(
     assert rust.is_alive() is False
 
     with patch.object(Module, "_probe_external_server", return_value=True), patch.object(
-        Module, "_refusal_reason", return_value="different datastore"
+        Module, "_inspect_external_server", return_value=("different datastore", None)
     ):
         mgr.start("aw-server-rust")
 
     assert rust.foreign_server_port is not None
     assert mgr.server_name == "aw-server-rust"
     assert shown_folder(mgr) == local_appdata / "activitywatch"
+
+
+def test_overlapping_start_does_not_clobber_adopted_server_impl(
+    local_appdata, monkeypatch
+):
+    """A stale overlapping Module.start() must not wipe the admitted thread's adopted impl."""
+    import threading
+    from contextlib import contextmanager
+    import aw_qt.manager as manager_mod
+
+    mod = Module("aw-server", Path("/fake/aw-server"), "bundled")
+    monkeypatch.setattr(Module, "_probe_external_server", lambda self, testing, timeout=1.0: True)
+    mod._external_server_port = 5600
+
+    stale_in_identity = threading.Event()
+    release_stale = threading.Event()
+    identity_calls = 0
+
+    def fake_listener_identity(port: int):
+        nonlocal identity_calls
+        identity_calls += 1
+        if identity_calls == 2:
+            # Stale worker has entered _refusal_reason / _inspect_external_server.
+            stale_in_identity.set()
+            assert release_stale.wait(timeout=5.0)
+        return ("rust-device-id", "localhost")
+
+    monkeypatch.setattr(manager_mod, "_listener_identity", fake_listener_identity)
+    monkeypatch.setattr(
+        manager_mod,
+        "_own_device_id_owners",
+        lambda testing: {"rust-device-id": {"aw-server-rust"}},
+    )
+
+    @contextmanager
+    def stale_guard():
+        yield False
+
+    stale_thread = threading.Thread(
+        target=mod.start, args=(False, stale_guard), daemon=True
+    )
+
+    @contextmanager
+    def admitted_guard():
+        # Start the stale worker right before the admitted thread commits adoption.
+        stale_thread.start()
+        assert stale_in_identity.wait(timeout=5.0)
+        yield True
+
+    try:
+        mod.start(False, admitted_guard)
+    finally:
+        release_stale.set()
+        stale_thread.join(timeout=5.0)
+
+    assert mod.started is True
+    assert mod.effective_server_name == "aw-server-rust"
