@@ -6,6 +6,7 @@ from collections.abc import Mapping, MutableMapping
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+import platformdirs
 import tomlkit
 from aw_core import dirs
 from aw_core.config import load_config_toml
@@ -164,6 +165,39 @@ def _shared_root_config_dir(module: str) -> str:
         return get_config_dir(module)
 
 
+def _rust_config_dir() -> str:
+    """Where aw-server-rust reads its config for the current profile.
+
+    aw-core's config dir on Windows is %LOCALAPPDATA%\\activitywatch\\activitywatch
+    (appauthor defaults to the appname), but aw-server-rust uses
+    %LOCALAPPDATA%\\activitywatch. Linux and macOS layouts already agree. The dir
+    is not created: an empty one invites settings, and the server makes its own.
+    """
+    return os.path.join(
+        platformdirs.user_config_dir(dirs._get_appname(), appauthor=False),
+        "aw-server-rust",
+    )
+
+
+def config_folder(rust_server: bool) -> str:
+    """The folder to show somebody who wants to change settings.
+
+    With aw-server-rust on Windows that is the parent of aw-core's config dir:
+    it holds the server's folder and, one level down, everybody else's.
+    """
+    with _spawn_env_lock:  # a start in the background may be rewriting AW_PROFILE
+        config_dir = dirs.get_config_dir(None)
+        if rust_server and sys.platform == "win32":
+            return os.path.dirname(_rust_config_dir())
+        return config_dir
+
+
+def _shared_root_rust_config(profile: str) -> str:
+    """Pre-isolation ``config-<profile>.toml`` under the bare ``activitywatch/`` root."""
+    with _with_profile_env(DEFAULT_PROFILE):
+        return os.path.join(_rust_config_dir(), f"config-{profile}.toml")
+
+
 def _read_toml_port(path: str) -> Optional[int]:
     if not os.path.isfile(path):
         return None
@@ -264,7 +298,7 @@ def _read_server_rust_port(profile: str) -> Optional[int]:
     the shared ``activitywatch/`` root so an old file is not silently ignored.
     """
     with _with_profile_env(profile):
-        config_dir = dirs.get_config_dir("aw-server-rust")
+        config_dir = _rust_config_dir()
         if _using_legacy_testing_root():
             return _read_toml_port(
                 os.path.join(config_dir, f"config-{TESTING_PROFILE}.toml")
@@ -273,18 +307,14 @@ def _read_server_rust_port(profile: str) -> Optional[int]:
         if port is not None:
             return port
     if _is_named_profile(profile):
-        return _read_toml_port(
-            os.path.join(
-                _shared_root_config_dir("aw-server-rust"), f"config-{profile}.toml"
-            )
-        )
+        return _read_toml_port(_shared_root_rust_config(profile))
     return None
 
 
 def _read_server_rust_host(profile: str) -> Optional[str]:
     """Read the bind address from aw-server-rust config, None if not set."""
     with _with_profile_env(profile):
-        config_dir = dirs.get_config_dir("aw-server-rust")
+        config_dir = _rust_config_dir()
         if _using_legacy_testing_root():
             return _read_toml_address(
                 os.path.join(config_dir, f"config-{TESTING_PROFILE}.toml")
@@ -293,11 +323,7 @@ def _read_server_rust_host(profile: str) -> Optional[str]:
         if host is not None:
             return host
     if _is_named_profile(profile):
-        return _read_toml_address(
-            os.path.join(
-                _shared_root_config_dir("aw-server-rust"), f"config-{profile}.toml"
-            )
-        )
+        return _read_toml_address(_shared_root_rust_config(profile))
     return None
 
 
@@ -308,7 +334,7 @@ def dashboard_auth(profile: str, port: int) -> Optional[Tuple[str, str]]:
     the credential itself. Missing or invalid auth must leave the URL plain.
     """
     with _with_profile_env(profile):
-        config_dir = dirs.get_config_dir("aw-server-rust")
+        config_dir = _rust_config_dir()
         filename = (
             f"config-{TESTING_PROFILE}.toml"
             if _using_legacy_testing_root()
@@ -316,11 +342,7 @@ def dashboard_auth(profile: str, port: int) -> Optional[Tuple[str, str]]:
         )
         paths = [os.path.join(config_dir, filename)]
     if _is_named_profile(profile):
-        paths.append(
-            os.path.join(
-                _shared_root_config_dir("aw-server-rust"), f"config-{profile}.toml"
-            )
-        )
+        paths.append(_shared_root_rust_config(profile))
     for path in paths:
         if not os.path.isfile(path):
             continue
