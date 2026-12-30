@@ -6,7 +6,6 @@ import socket
 import threading
 import subprocess
 import platform
-import socket
 import http.client
 import io
 import urllib.error

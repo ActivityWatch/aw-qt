@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from aw_qt.manager import Manager, Module, _listener_device_id, wait_for_server
+from aw_qt.manager import Manager, Module, _listener_identity, wait_for_server
 
 OK = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
 
@@ -60,7 +60,7 @@ def test_program_that_does_not_speak_http_is_no_server(listen):
     module = _server_module()
     with patch.object(module, "_get_server_port", return_value=port):
         assert module._probe_external_server(testing=True) is False
-    assert _listener_device_id(port) is None
+    assert _listener_identity(port) is None
     assert wait_for_server(port, timeout=0) is False
 
 
@@ -95,7 +95,7 @@ def test_trickling_headers_do_not_outlast_the_timeout(listen, start):
 def test_trickling_body_does_not_outlast_the_timeout(listen):
     port = listen([OK + b"Content-Length: 60\r\n\r\n"] + [b" "] * 60, pause=0.05)
     began = time.monotonic()
-    assert _listener_device_id(port, timeout=0.3) is None
+    assert _listener_identity(port, timeout=0.3) is None
     assert time.monotonic() - began < 1.5
 
 
@@ -106,4 +106,4 @@ def test_a_server_that_answers_in_pieces_in_time_is_read(listen):
     module = _server_module()
     with patch.object(module, "_get_server_port", return_value=port):
         assert module._probe_external_server(testing=True, timeout=2.0) is True
-    assert _listener_device_id(port) == "own"
+    assert _listener_identity(port) == ("own", "h")
