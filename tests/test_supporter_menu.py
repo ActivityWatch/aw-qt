@@ -1,6 +1,7 @@
 """Supporter reads must not block the tray's Qt event loop."""
 
 import json
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -284,6 +285,11 @@ def test_notify_malformed_response_keeps_last_value(app, server, notify_tray, ra
     assert notify_tray._notify_action.isEnabled()
 
 
+@pytest.mark.xfail(
+    sys.platform == "darwin" and QtCore.QT_VERSION < 0x060C00,
+    reason="Qt 6.10.2 on macOS can report a refused connection as a timeout",
+    strict=False,
+)
 def test_notify_item_waits_for_a_server_that_starts_late(app):
     """aw-qt#174: a slow-starting server must not make the toggle fail."""
     import socket
