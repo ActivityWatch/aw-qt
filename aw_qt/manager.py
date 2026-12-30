@@ -784,6 +784,10 @@ class Module:
                         )
                         self.foreign_server_port = port
                         self.dashboard_endpoint = None
+                        # The refusal asks for another port in this server's
+                        # config, not in that of a listener it once adopted.
+                        self._adoption_lapsed = False
+                        self._external_server_impl = None
                 return
             logger.info(
                 f"{self.name}: server already running on port {port}, "

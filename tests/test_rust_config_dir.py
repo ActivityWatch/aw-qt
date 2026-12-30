@@ -461,3 +461,34 @@ def test_adopted_server_that_stops_answering_keeps_its_config_folder(
     # Detaching it forgets the adoption; the configured server is shown again.
     python.stop()
     assert python.effective_server_name == "aw-server"
+
+
+def test_refused_restart_after_a_lapsed_adoption_shows_the_launchers_folder(
+    fake_info_server, local_appdata, monkeypatch
+):
+    # The refusal message asks for another port in the launcher's own config.
+    server = fake_info_server({"device_id": "py-dev-1", "hostname": "my-host"})
+    _write_device_id(
+        local_appdata / "activitywatch" / "activitywatch", "aw-server", "py-dev-1"
+    )
+    mgr = _manager_with_both_servers()
+    monkeypatch.setattr(
+        Module, "_get_server_port", lambda self, testing: server.server_port
+    )
+    mgr.autostart(["aw-server-rust"])
+    rust = mgr.resolve("aw-server-rust")
+    assert mgr.server_name == "aw-server"
+
+    server.shutdown()
+    server.server_close()
+    rust._external_server_probe_cache_at = 0.0
+    assert rust.is_alive() is False
+
+    with patch.object(Module, "_probe_external_server", return_value=True), patch.object(
+        Module, "_refusal_reason", return_value="different datastore"
+    ):
+        mgr.start("aw-server-rust")
+
+    assert rust.foreign_server_port is not None
+    assert mgr.server_name == "aw-server-rust"
+    assert shown_folder(mgr) == local_appdata / "activitywatch"
