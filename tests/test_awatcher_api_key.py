@@ -66,13 +66,36 @@ def test_another_port_needs_a_server_configured_for_it():
 def test_gets_the_key_of_the_server_that_runs(server, expected):
     write_server_config("aw-server", '[server.auth]\napi_key = "py-key"\n')
     write_server_config("aw-server-rust", '[auth]\napi_key = "rust-key"\n')
+    assert key_after_autostart(server, already_running=False) == expected
+    # One that was already running is most likely the same.
+    assert key_after_autostart(server, already_running=True) == expected
+
+
+@pytest.mark.parametrize(
+    "server,other,config",
+    [
+        ("aw-server-rust", "aw-server", '[server.auth]\napi_key = "key"\n'),
+        ("aw-server", "aw-server-rust", '[auth]\napi_key = "key"\n'),
+    ],
+)
+def test_a_server_that_was_already_running_can_be_the_other_one(server, other, config):
+    write_server_config(other, config)
+    assert key_after_autostart(server, already_running=True) == "key"
+    assert key_after_autostart(server, already_running=False) is None
+
+
+def key_after_autostart(server, already_running):
     modules = [
         Module(name, Path("/bundled") / name, "bundled")
         for name in ("aw-server", "aw-server-rust", "aw-awatcher")
     ]
     with patch.object(
         Manager, "discover_modules", lambda manager: setattr(manager, "modules", modules)
-    ), patch.object(Module, "_probe_external_server", return_value=False), patch(
+    ), patch.object(
+        Module,
+        "_probe_external_server",
+        lambda module, *args, **kwargs: already_running and module.name == server,
+    ), patch(
         "aw_qt.manager.wait_for_server", return_value=True
     ), patch("aw_qt.manager.subprocess.Popen") as popen:
         thread = Manager().autostart([server, "aw-awatcher"], port=5600)
@@ -83,7 +106,8 @@ def test_gets_the_key_of_the_server_that_runs(server, expected):
         for call in popen.call_args_list
         if "aw-awatcher" in call.args[0][0]
     ]
-    assert keys == [expected]
+    assert len(keys) == 1
+    return keys[0]
 
 
 @pytest.mark.parametrize("server", ["aw-server", "aw-server-rust"])

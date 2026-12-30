@@ -2,7 +2,7 @@ import logging
 import os
 import sys
 import tempfile
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Mapping, MutableMapping, Sequence
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -441,29 +441,34 @@ def _read_server_rust_api_key(profile: str) -> Optional[str]:
     return str(key) if isinstance(key, str) and key else None
 
 
+# Which config to look into first if any server may be running, as in aw-client.
+ANY_SERVER = ("aw-server-rust", "aw-server")
+
+
 def server_api_key(
-    profile: str, port: int, server: Optional[str] = None
+    profile: str, port: int, servers: Sequence[str] = ANY_SERVER
 ) -> Optional[str]:
     """The API key of this profile's local server on ``port``, if it has one.
 
-    ``server`` is the module that aw-qt runs as the server. Without one, both
-    are tried, aw-server-rust's config first, as in aw-client. Unlike
-    ``dashboard_auth`` this does not care which address the server listens on:
-    awatcher reaches it on localhost.
+    ``servers`` are the modules that may be that server, the likeliest first.
+    Unlike ``dashboard_auth`` this does not care which address the server
+    listens on: awatcher reaches it on localhost.
     """
     default_port = 5666 if is_testing(profile) else 5600
-    key = None
-    if server != "aw-server":
-        if (_read_server_rust_port(profile) or default_port) == port:
-            key = _read_server_rust_api_key(profile)
-    if key is None and server != "aw-server-rust":
-        if (_read_aw_server_port(profile) or default_port) == port:
+    for server in servers:
+        if server == "aw-server":
+            server_port = _read_aw_server_port(profile)
             key = _read_aw_server_api_key(profile)
-    return key
+        else:
+            server_port = _read_server_rust_port(profile)
+            key = _read_server_rust_api_key(profile)
+        if key and (server_port or default_port) == port:
+            return key
+    return None
 
 
 def awatcher_api_key(
-    profile: str, port: int, server: Optional[str] = None
+    profile: str, port: int, servers: Sequence[str] = ANY_SERVER
 ) -> Optional[str]:
     """The key aw-awatcher needs from us to record into our server on ``port``.
 
@@ -485,7 +490,7 @@ def awatcher_api_key(
     # aw-qt passes --port, which wins over the config, only for other ports.
     if port == AWATCHER_DEFAULT_PORT and str(own.get("port", port)) != str(port):
         return None
-    return server_api_key(profile, port, server)
+    return server_api_key(profile, port, servers)
 
 
 def _read_server_port(
