@@ -5,6 +5,7 @@ on:
     branches: [ master ]
   pull_request:
     branches: [ master ]
+    types: [ opened, synchronize, reopened, ready_for_review ]
 
 # One run per workflow and ref. On PRs a new push cancels the superseded run.
 # On master the running build finishes, and queued intermediates collapse to
@@ -20,13 +21,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-15]
-        python_version: ['3.9']
-        include:
-          # PyQt6/Qt 6.12 (macOS 27 tray-click fix) needs Python >= 3.10,
-          # so build and test that macOS bundle too.
-          - os: macos-15
-            python_version: '3.12'
+        # The ActivityWatch organization has 5 macOS runners for all repositories.
+        # Draft pull requests get the macOS jobs once they are marked ready for review.
+        # PyQt6/Qt 6.12 (macOS 27 tray-click fix) needs Python >= 3.10,
+        # so build and test that macOS bundle too.
+        include: >-
+          ${{ fromJSON(github.event.pull_request.draft
+          && '[{"os": "ubuntu-22.04", "python_version": "3.9"},
+               {"os": "windows-latest", "python_version": "3.9"}]'
+          || '[{"os": "ubuntu-22.04", "python_version": "3.9"},
+               {"os": "windows-latest", "python_version": "3.9"},
+               {"os": "macos-15", "python_version": "3.9"},
+               {"os": "macos-15", "python_version": "3.12"}]') }}
     steps:
     - uses: actions/checkout@v4
       with:
