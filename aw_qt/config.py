@@ -425,7 +425,7 @@ def _read_aw_server_api_key(profile: str) -> Optional[str]:
 def _read_server_rust_api_key(profile: str) -> Optional[str]:
     """Read ``api_key`` from aw-server-rust config, None if not set."""
     with _with_profile_env(profile):
-        config_dir = dirs.get_config_dir("aw-server-rust")
+        config_dir = _rust_config_dir()
         legacy_testing = _using_legacy_testing_root()
     filename = f"config-{TESTING_PROFILE}.toml" if legacy_testing else "config.toml"
     auth = _raw_toml_section(os.path.join(config_dir, filename), "auth") or {}
