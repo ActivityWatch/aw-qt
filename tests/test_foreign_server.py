@@ -7,20 +7,28 @@ identifies its datastore, so a mismatch with B's own datastore is refused.
 """
 
 import json
+import socket
 import threading
 from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import patch
 
+import aw_core.dirs
 import pytest
+from aw_core.config import _comment_out_toml
 
+from aw_qt.config import _read_server_port, _with_profile_env
 from aw_qt.manager import Manager, Module, NOTIFY_MODULE, _local_server_device_ids
+from aw_qt.trayicon import TrayIcon
 
 
 class _InfoHandler(BaseHTTPRequestHandler):
     device_id: Optional[str] = None
+    hostname = "host"
+    on_info = None  # called before answering
     body: Optional[bytes] = None  # sent as is instead of the info object
 
     def do_GET(self):
@@ -28,7 +36,9 @@ class _InfoHandler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
-        info = {"hostname": "host", "version": "v0.14.1", "testing": False}
+        if _InfoHandler.on_info:
+            _InfoHandler.on_info()
+        info = {"hostname": self.hostname, "version": "v0.14.1", "testing": False}
         if self.device_id is not None:
             info["device_id"] = self.device_id
         body = self.body or json.dumps(info).encode()
@@ -50,6 +60,8 @@ def info_server():
     yield server
     server.shutdown()
     _InfoHandler.device_id = None
+    _InfoHandler.hostname = "host"
+    _InfoHandler.on_info = None
     _InfoHandler.body = None
 
 
@@ -119,9 +131,64 @@ class TestAdoption:
         assert mod.foreign_server_port is None
         popen.assert_not_called()
 
-    def test_adopts_when_user_has_no_local_datastore(self, info_server):
-        # First run, or a Docker/systemd server with its own data dir: keep
-        # the existing adoption behaviour (aw-qt#123).
+    def test_first_run_refuses_another_accounts_server(self, info_server):
+        # The second account to log in would otherwise never get a datastore,
+        # and record into the first account's for good.
+        _InfoHandler.device_id = "theirs"
+        _InfoHandler.hostname = socket.gethostname().upper()
+
+        mod, popen = _start_server_module(info_server.server_port)
+
+        assert mod.started is False
+        assert mod.foreign_server_port == info_server.server_port
+        popen.assert_not_called()
+
+    def test_adopts_own_server_that_writes_its_device_id_when_asked(
+        self, info_server, _isolated_platform_dirs
+    ):
+        # The Python aw-server creates the file on the first /api/0/info.
+        _InfoHandler.device_id = "mine"
+        _InfoHandler.hostname = socket.gethostname()
+        _InfoHandler.on_info = lambda: _write_device_id(
+            _isolated_platform_dirs, "activitywatch", "aw-server", "mine"
+        )
+
+        mod = Module("aw-server", Path("/nonexistent/aw-server"), "system")
+        # Directly: start() has already asked once when it gets here.
+        assert mod._refusal_reason(info_server.server_port, testing=False) is None
+
+    def test_first_run_adopts_server_without_device_id(self, info_server):
+        # An old server: nothing says that it is not this account's.
+        _InfoHandler.hostname = socket.gethostname()
+
+        mod, _popen = _start_server_module(info_server.server_port)
+
+        assert mod.started is True
+
+    @pytest.mark.parametrize(
+        "body", [b"not JSON", b"[]", b"\xff", b'{"hostname": "cut o']
+    )
+    def test_first_run_refuses_a_listener_without_a_valid_answer(
+        self, body, info_server
+    ):
+        # Nothing says whose it is: not the same as an old server's answer.
+        _InfoHandler.body = body
+
+        mod, popen = _start_server_module(info_server.server_port)
+
+        assert mod.started is False
+        assert mod.foreign_server_port == info_server.server_port
+        popen.assert_not_called()
+
+    def test_first_run_refuses_a_listener_that_times_out(self, info_server):
+        mod = Module("aw-server", Path("/nonexistent/aw-server"), "system")
+        with patch("aw_qt.manager.urllib.request.urlopen", side_effect=TimeoutError):
+            reason = mod._refusal_reason(info_server.server_port, testing=False)
+        assert reason and "no valid answer" in reason
+
+    def test_first_run_adopts_server_on_another_host(self, info_server):
+        # Docker or a tunnel to a server elsewhere: keep the existing adoption
+        # behaviour (aw-qt#123).
         _InfoHandler.device_id = "theirs"
 
         mod, _popen = _start_server_module(info_server.server_port)
@@ -292,3 +359,75 @@ class TestManagerWithForeignServer:
         assert mgr.foreign_server_port == info_server.server_port
         assert not watcher.started
         popen.assert_not_called()
+
+
+PYTHON = "aw-server/aw-server.toml"
+RUST = "aw-server-rust/config.toml"
+RUST_LEGACY = "aw-server-rust/config-testing.toml"
+
+
+@pytest.mark.parametrize(
+    "server, profile, legacy, server_file, server_table, client_table",
+    [
+        ("aw-server", "default", False, PYTHON, "server", "server"),
+        ("aw-server", "testing", True, PYTHON, "server-testing", "server-testing"),
+        # aw-client reads [server-testing] in testing also from its own root.
+        ("aw-server", "testing", False, PYTHON, "server", "server-testing"),
+        ("aw-server", "research", False, PYTHON, "server", "server"),
+        ("aw-server-rust", "default", False, RUST, None, "server"),
+        ("aw-server-rust", "testing", True, RUST_LEGACY, None, "server-testing"),
+        ("aw-server-rust", "testing", False, RUST, None, "server-testing"),
+    ],
+)
+def test_message_names_the_settings_that_are_read(
+    server,
+    profile,
+    legacy,
+    server_file,
+    server_table,
+    client_table,
+    _isolated_platform_dirs,
+):
+    if legacy:
+        old = _isolated_platform_dirs / "data" / "activitywatch" / server
+        old.mkdir(parents=True)
+        (old / "sqlite-testing.db").touch()
+    port = 5666 if profile == "testing" else 5600
+    refused = Module(server, Path(f"/nonexistent/{server}"), "bundled")
+    refused.foreign_server_port = port
+    manager = SimpleNamespace(modules=[refused], foreign_server_port=port)
+    tray = SimpleNamespace(manager=manager, profile=profile)
+
+    # Windows cuts the rest.
+    text = TrayIcon._refusal_text(tray)[:255]
+
+    client = f'[{client_table}]\nport = "{port + 1}"\n'
+    if server_table is None:
+        server_text = f"port = {port + 1}\n"
+        assert f"write\n{server_text}at the top of {server_file}, and\n{client}" in text
+    else:
+        server_text = f'[{server_table}]\nport = "{port + 1}"\n'
+        assert f"write\n{server_text}into {server_file}" in text
+        assert client in text
+    assert "aw-client/aw-client.toml." in text
+    assert "If [...] is there, put port below it. Then restart." in text
+
+    # Doing what it says moves this profile's server.
+    with _with_profile_env(profile):
+        path = Path(aw_core.dirs.get_config_dir(None)) / server_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(server_text)
+    assert _read_server_port(profile, [server]) == port + 1
+
+    # So it does in a file that is there already. aw-core comments out the keys
+    # of the default one, not the tables, and a second [server] is an error.
+    if server_table is None:
+        path.write_text(server_text + '[auth]\napi_key = "secret"\n')
+    else:
+        header, port_line = server_text.splitlines(keepends=True)
+        default = _comment_out_toml(
+            '[server]\nport = "5600"\n\n[server-testing]\nport = "5666"\n'
+        )
+        assert header in default
+        path.write_text(default.replace(header, header + port_line))
+    assert _read_server_port(profile, [server]) == port + 1

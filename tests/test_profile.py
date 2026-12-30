@@ -69,7 +69,9 @@ class TestIsTesting:
 
 class TestExportProfile:
     def test_exported_for_child_processes(self, monkeypatch):
-        monkeypatch.delenv("AW_PROFILE", raising=False)
+        # setenv, so that pytest removes it again: delenv records nothing to
+        # restore when the variable is unset, and "research" would leak out.
+        monkeypatch.setenv("AW_PROFILE", DEFAULT_PROFILE)
         export_profile("research")
         assert os.environ["AW_PROFILE"] == "research"
 

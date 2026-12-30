@@ -1,4 +1,5 @@
 import atexit
+import http.client
 import json
 import logging
 import os
@@ -8,6 +9,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
@@ -31,8 +34,10 @@ from . import autostart
 from .config import (
     SERVER_MODULES,
     child_environment,
+    config_folder,
     dashboard_auth,
     persist_module_autostart,
+    port_config_names,
 )
 from .manager import (
     AWATCHER_MODULE,
@@ -189,9 +194,34 @@ def open_webui(root_url: str) -> None:
     open_url(root_url)
 
 
+API_DOCS_URL = "https://docs.activitywatch.net/en/latest/api/rest.html"
+
+
+def _has_apibrowser(root_url: str) -> bool:
+    """Whether the server serves the API browser: aw-server does, aw-server-rust doesn't.
+
+    Asks for the page itself, since the tray can have adopted a server it didn't start.
+    """
+    # Past any proxy, like the browser: a proxy would look for its own localhost
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(root_url + "/api/", timeout=1):
+            return True
+    except urllib.error.HTTPError as e:
+        # aw-server-rust answers 401 instead of 404 when it has an API key
+        return e.code not in (401, 404)
+    except (OSError, ValueError, http.client.HTTPException):
+        # Not running, busy, or not a web server: let the browser show what is wrong
+        return True
+
+
 def open_apibrowser(root_url: str) -> None:
-    logger.info("Opening api browser")
-    open_url(root_url + "/api")
+    if _has_apibrowser(root_url):
+        logger.info("Opening api browser")
+        open_url(root_url + "/api")
+    else:
+        logger.info("This server has no api browser, opening the API documentation")
+        open_url(API_DOCS_URL)
 
 
 # Attributed so the click is counted as `qt-tray` on activitywatch.net/go/
@@ -335,12 +365,35 @@ class TrayIcon(QSystemTrayIcon):
         return sum(1 for t in timestamps if t > cutoff)
 
     def _refusal_text(self) -> str:
+        # Windows cuts tray messages after 255 characters, so what to do comes
+        # first. On a first start the files don't exist yet: say what goes in.
+        # Otherwise they have the [server] line already (aw-core writes it), and
+        # a second one makes the file invalid, which stops every watcher.
+        port = self.manager.foreign_server_port
+        assert port is not None
+        free = port + 1 if port < 65535 else port - 1
+        rust_file, server_table, client_table = port_config_names(self.profile)
+        client = f'[{client_table}]\nport = "{free}"\ninto aw-client/aw-client.toml.'
+        if any(
+            m.name == "aw-server-rust" and m.foreign_server_port for m in self.manager.modules
+        ):
+            write = f"port = {free}\nat the top of aw-server-rust/{rust_file}, and\n{client}"
+        elif server_table == client_table:
+            write = (
+                f'[{server_table}]\nport = "{free}"\n'
+                "into aw-server/aw-server.toml and aw-client/aw-client.toml."
+            )
+        else:
+            write = (
+                f'[{server_table}]\nport = "{free}"\n'
+                f"into aw-server/aw-server.toml, and\n{client}"
+            )
         return (
-            f"The server on port {self.manager.foreign_server_port} could not be "
-            "confirmed as this account's; it may be another user's. Set another "
-            "port for this account in the aw-server and aw-client configs. If "
-            "you use that server on purpose, remove the server from "
-            "autostart_modules in the aw-qt config. Then restart ActivityWatch."
+            f"Port {port} is in use, maybe by another user. "
+            f"In the config folder, write\n{write}\n"
+            "If [...] is there, put port below it. Then restart.\n\n"
+            "If you use that server on purpose, remove the server from "
+            "autostart_modules in the aw-qt config."
         )
 
     def _show_refusal(self) -> None:
@@ -654,6 +707,9 @@ class TrayIcon(QSystemTrayIcon):
         else:
             logger.warning("The server does not answer, not opening the dashboard")
 
+    def _config_folder(self) -> str:
+        return config_folder(self.manager.server_name == "aw-server-rust")
+
     def on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self._open_dashboard()
@@ -695,7 +751,7 @@ class TrayIcon(QSystemTrayIcon):
             "Open log folder", lambda: open_dir(aw_core.dirs.get_log_dir(None))
         )
         menu.addAction(
-            "Open config folder", lambda: open_dir(aw_core.dirs.get_config_dir(None))
+            "Open config folder", lambda: open_dir(self._config_folder())
         )
 
         if NOTIFY_MODULE in [m.name for m in self.manager.modules]:
