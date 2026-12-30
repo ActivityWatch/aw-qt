@@ -13,14 +13,19 @@ import urllib.request
 from pathlib import Path
 from glob import glob
 from time import monotonic, sleep
-from typing import Optional, List, Hashable, Set, Iterable, Dict, Tuple, Callable, ContextManager
+from typing import Optional, List, Hashable, Set, Iterable, Dict, Tuple, Callable, ContextManager, Sequence
 from contextlib import contextmanager, nullcontext
 
 import aw_core
 import aw_core.dirs
 import platformdirs
 
-from .config import SERVER_MODULES, child_environment
+from .config import (
+    ANY_SERVER,
+    AWATCHER_DEFAULT_PORT,
+    SERVER_MODULES,
+    child_environment,
+)
 from .output import ensure_output_streams
 from .wayland import WAYLAND_WATCHER  # noqa: F401 - retained for existing imports
 from .wayland import (
@@ -46,7 +51,6 @@ def _log_modules(modules: List["Module"]) -> None:
 # The watcher the Linux bundle ships for Wayland: third-party, with its own CLI
 # and config (https://github.com/2e3s/awatcher).
 AWATCHER_MODULE = "aw-awatcher"
-AWATCHER_DEFAULT_PORT = 5600
 
 # aw-notify is opt-in: it is started only when the shared server-side setting
 # `aw-notify` has `enabled: true` (ActivityWatch/activitywatch#1435).
@@ -517,6 +521,8 @@ class Module:
         self.dashboard_endpoint: Optional[Tuple[str, str, int]] = None
         # The port aw-qt's server uses, set by Manager.autostart.
         self.server_port: Optional[int] = None
+        # The servers it may report to, set by Manager before each start.
+        self.possible_servers: Sequence[str] = ANY_SERVER
         self._external_server: bool = False  # True if we detected an already-running server
         self._external_server_testing: bool = False
         self._external_server_port: Optional[int] = None
@@ -749,7 +755,12 @@ class Module:
         exec_cmd = [str(self.path)]
         if testing and self.name != AWATCHER_MODULE:
             exec_cmd.append("--testing")
-        from .config import _read_server_port, _spawn_env_lock, dashboard_auth
+        from .config import (
+            _read_server_port,
+            _spawn_env_lock,
+            awatcher_api_key,
+            dashboard_auth,
+        )
         from .profile import profile_from_env
 
         endpoint = None
@@ -771,9 +782,14 @@ class Module:
                 # awatcher has its own config and knows neither profiles nor
                 # --testing, so it would record into the default instance. At its
                 # own default port, leave any custom awatcher config in charge.
-                port = self.server_port or _read_server_port(profile_from_env(testing))
+                profile = profile_from_env(testing)
+                port = self.server_port or _read_server_port(profile)
                 if port != AWATCHER_DEFAULT_PORT:
                     exec_cmd.extend(["--port", str(port)])
+                # Not as an argument: other users can see those in `ps`.
+                api_key = awatcher_api_key(profile, port, self.possible_servers)
+                if api_key:
+                    env["AW_API_KEY"] = api_key
         # logger.debug("Running: {}".format(exec_cmd))
 
         # Don't display a console window on Windows
@@ -997,6 +1013,21 @@ class Manager:
             return in_use[0]
         return self._chosen_server
 
+    def _possible_servers(self) -> List[str]:
+        """The server that runs or, if aw-qt didn't start it, all it may be.
+
+        A server that was already running can be the other one: aw-qt only knows
+        that something answers on the port.
+        """
+        name = self.server_name
+        started_here = any(
+            m.name == name and m.started and not m.adopted_external_server
+            for m in self.modules
+        )
+        if name and started_here:
+            return [name]
+        return sorted(ANY_SERVER, key=lambda server: server != name)
+
     def discover_modules(self) -> None:
         # These should always be bundled with aw-qt
         modules = set(_discover_modules_bundled())
@@ -1137,6 +1168,7 @@ class Manager:
                     ) and module.started:
                         module.stop()
 
+        module.possible_servers = self._possible_servers()
         try:
             module.start(self.testing, launch_guard=launch_guard)
         finally:
