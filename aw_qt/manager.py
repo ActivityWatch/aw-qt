@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 from glob import glob
 from time import monotonic, sleep
-from typing import Optional, List, Hashable, Set, Iterable, Dict, Tuple, Callable, ContextManager, Sequence
+from typing import Optional, List, Hashable, Set, Iterable, Iterator, Dict, Tuple, Callable, ContextManager, Sequence
 from contextlib import contextmanager, nullcontext
 
 import aw_core
@@ -35,6 +35,12 @@ from .wayland import (
 )
 
 logger = logging.getLogger(__name__)
+
+# What asking for /api/0/info raises when no ActivityWatch server answers on a port. Another
+# program there that doesn't speak HTTP gives an HTTPException, not an OSError.
+_NO_ANSWER = (OSError, http.client.HTTPException)
+# Two classes until Python 3.10.
+_TIMED_OUT = (socket.timeout, TimeoutError)
 
 # The path of aw_qt
 _module_dir = os.path.dirname(os.path.realpath(__file__))
@@ -163,7 +169,7 @@ def read_notify_settings(port: int, timeout: float = 2.0) -> dict:
     try:
         with urllib.request.urlopen(_notify_settings_url(port), timeout=timeout) as resp:
             data = json.load(resp)
-    except (urllib.error.URLError, OSError, ValueError):
+    except (*_NO_ANSWER, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -203,7 +209,7 @@ def read_notify_enabled_or_none(port: int, timeout: float = 2.0) -> Optional[boo
     """
     try:
         return _read_notify_enabled_or_raise(port, timeout)
-    except (urllib.error.URLError, OSError, ValueError):
+    except (*_NO_ANSWER, ValueError):
         return None
 
 
@@ -218,7 +224,7 @@ def write_notify_enabled(port: int, enabled: bool, timeout: float = 2.0) -> bool
     """
     try:
         settings = _read_notify_settings_or_raise(port, timeout)
-    except (urllib.error.URLError, OSError, ValueError):
+    except (*_NO_ANSWER, ValueError):
         return False
     settings["enabled"] = enabled
     req = urllib.request.Request(
@@ -230,7 +236,7 @@ def write_notify_enabled(port: int, enabled: bool, timeout: float = 2.0) -> bool
     try:
         with urllib.request.urlopen(req, timeout=timeout):
             return True
-    except (urllib.error.URLError, OSError):
+    except _NO_ANSWER:
         return False
 
 
@@ -248,7 +254,7 @@ def read_supporter(port: int, timeout: float = 2.0) -> bool:
             timeout=timeout,
         ) as resp:
             value = json.load(resp)
-    except (urllib.error.URLError, OSError, ValueError):
+    except (*_NO_ANSWER, ValueError):
         return False
     return value is True
 
@@ -267,11 +273,9 @@ def wait_for_server(port: int, timeout: float = 60.0, interval: float = 0.5) -> 
     deadline = monotonic() + timeout
     while True:
         try:
-            with urllib.request.urlopen(
-                f"http://localhost:{port}/api/0/info", timeout=1.0
-            ):
+            with _server_info(port, timeout=1.0):
                 return True
-        except (urllib.error.URLError, OSError):
+        except _NO_ANSWER:
             pass
         if monotonic() >= deadline:
             return False
@@ -434,6 +438,38 @@ class _DashboardInfoSocket:
         return io.BufferedReader(_DashboardInfoReader(self.sock, self.deadline))
 
 
+@contextmanager
+def _server_info(port: int, timeout: float) -> Iterator[http.client.HTTPResponse]:
+    """The 200 response to GET /api/0/info from whatever listens on ``port``.
+
+    That may be any program, and the callers run on the Qt thread. ``timeout``
+    therefore covers the whole answer: urllib's restarts at every read, so a
+    listener that sends a byte now and then would freeze the tray. Raises one of
+    ``_NO_ANSWER`` if the answer is late, not HTTP or not a 200.
+    """
+    conn = http.client.HTTPConnection("localhost", port, timeout=timeout)
+    try:
+        try:
+            conn.connect()
+        except _TIMED_OUT as e:
+            # Proves nothing: on Windows, a closed port looks like that too. Keep
+            # it apart from a listener that took the request and is slow.
+            raise urllib.error.URLError(e) from e
+        # Not before connect(): Windows can use up the timeout on ::1 before it
+        # tries 127.0.0.1. connect() is bounded per address.
+        deadline = monotonic() + timeout
+        conn.request("GET", "/api/0/info")
+        with http.client.HTTPResponse(
+            _DashboardInfoSocket(conn.sock, deadline)  # type: ignore[arg-type]
+        ) as response:
+            response.begin()
+            if response.status != 200:
+                raise http.client.HTTPException(f"HTTP status {response.status}")
+            yield response
+    finally:
+        conn.close()
+
+
 def _server_data_roots(appname: str) -> Set[Path]:
     """Every per-user data root an aw-server could use for ``appname``.
 
@@ -490,11 +526,9 @@ def _listener_identity(
     server of our own must get time to answer.
     """
     try:
-        with urllib.request.urlopen(
-            f"http://localhost:{port}/api/0/info", timeout=timeout
-        ) as response:
+        with _server_info(port, timeout) as response:
             info = json.loads(response.read(DASHBOARD_INFO_MAX_BYTES + 1))
-    except (OSError, ValueError, RecursionError, http.client.HTTPException):
+    except (*_NO_ANSWER, ValueError, RecursionError):
         return None
     if not isinstance(info, dict):
         return None
@@ -581,7 +615,14 @@ class Module:
             return None
         return host, port
 
-    def _probe_external_server(self, testing: bool, timeout: float = 0.2) -> bool:
+    def _probe_external_server(
+        self, testing: bool, timeout: float = 0.2, busy_is_alive: bool = False
+    ) -> bool:
+        """Whether a server answers on the port.
+
+        With ``busy_is_alive``, one that takes the request but doesn't reply in
+        time counts too: slow, not gone. A stopped server refuses the connection.
+        """
         # Reprobe an adopted endpoint without config/environment lookup: callers
         # such as Manager.start may hold _notify_lock during is_alive().
         port = self._external_server_port if self._external_server else self._get_server_port(testing)
@@ -589,12 +630,14 @@ class Module:
             return False
 
         try:
-            with urllib.request.urlopen(
-                f"http://localhost:{port}/api/0/info", timeout=timeout
-            ):
+            with _server_info(port, timeout):
                 self._external_server_port = port
                 return True
-        except (urllib.error.URLError, OSError):
+        except _TIMED_OUT:
+            # It took the request but is slow. _server_info() raises a timeout
+            # while connecting as URLError instead.
+            return busy_is_alive
+        except _NO_ANSWER:
             return False
 
     def _refusal_reason(self, port: int, testing: bool) -> Optional[str]:
@@ -638,7 +681,7 @@ class Module:
         ):
             return self._external_server_probe_cache
 
-        alive = self._probe_external_server(testing)
+        alive = self._probe_external_server(testing, busy_is_alive=True)
         self._external_server_probe_cache = alive
         self._external_server_probe_cache_at = now
         return alive
@@ -1399,7 +1442,7 @@ class Manager:
                     try:
                         enabled = _read_notify_enabled_or_raise(port)
                         break
-                    except (urllib.error.URLError, OSError, ValueError) as e:
+                    except (*_NO_ANSWER, ValueError) as e:
                         logger.warning(f"Could not read {NOTIFY_MODULE} setting: {e}")
                         sleep(1.0)
                 if enabled is None:

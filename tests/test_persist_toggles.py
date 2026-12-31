@@ -326,6 +326,7 @@ class TestTrayClick:
 
         fake = SimpleNamespace(
             manager=manager,
+            _parent=None,
             testing=False,
             profile=DEFAULT_PROFILE,
             persist_toggles=persist_toggles,
@@ -433,10 +434,12 @@ class TestTrayClick:
         module = self._module()
         self.spawned.side_effect = OSError("exec failed")
         _, click = self._tray(True, [module])
-        with patch("aw_qt.trayicon.persist_module_autostart") as persist:
-            with pytest.raises(OSError):
-                click(module)
+        with patch("aw_qt.trayicon.persist_module_autostart") as persist, patch(
+            "aw_qt.trayicon._show_warning"
+        ) as warning:
+            click(module)
         persist.assert_not_called()
+        assert "exec failed" in warning.call_args.args[1]
 
     @pytest.mark.parametrize("name", ["aw-sync", "aw-notify"])
     def test_click_starts_preparing_background_module_and_persists_enabled(self, name):
