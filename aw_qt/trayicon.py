@@ -1083,7 +1083,7 @@ def _show_no_tray_message(tray_icon: TrayIcon, parent: QWidget) -> None:
 
     Not modal: the main event loop has to run meanwhile, because it restarts
     crashed modules. If a tray turns up later, Qt adds the icon by itself and
-    the message closes, as it is no longer true.
+    the message closes unless a server failure still needs attention.
     """
     box = QMessageBox(parent)
     box.setWindowTitle("ActivityWatch")
@@ -1103,13 +1103,14 @@ def _show_no_tray_message(tray_icon: TrayIcon, parent: QWidget) -> None:
         dashboard.clicked.disconnect()
         dashboard.clicked.connect(lambda: tray_icon._open_dashboard())
 
-        def refresh_server_status() -> None:
+        def refresh_server_status() -> bool:
+            """Refresh the message and return whether a server warning remains."""
             if tray_icon.manager.foreign_server_port is not None:
                 dashboard.setEnabled(False)
                 box.setIcon(QMessageBox.Icon.Warning)
                 box.setText("ActivityWatch is not recording.")
                 box.setInformativeText(tray_icon._refusal_text())
-                return
+                return True
             # `started` is the desired state, and remains true after a crash.
             # Only poll the selected server; an intentionally external server
             # may have no managed module. Unknown liveness is not a failure.
@@ -1125,8 +1126,7 @@ def _show_no_tray_message(tray_icon: TrayIcon, parent: QWidget) -> None:
                 box.setText("ActivityWatch's server is not running.")
                 box.setInformativeText(
                     "Your activity is not being recorded. Check the server log for "
-                    "the startup error, then quit and restart ActivityWatch.\n\n"
-                    "Your desktop has no system tray."
+                    "the startup error, then quit and restart ActivityWatch."
                 )
             else:
                 box.setText("ActivityWatch is running, but there is no place for its icon.")
@@ -1135,10 +1135,14 @@ def _show_no_tray_message(tray_icon: TrayIcon, parent: QWidget) -> None:
                     f"whether activity is being recorded: {tray_icon.root_url}.\n\n"
                     "On GNOME, the AppIndicator extension adds a place for the icon."
                 )
+            return stopped
+
+        def refresh_status_timer() -> None:
+            refresh_server_status()
 
         refresh_server_status()
         status_timer = QtCore.QTimer(box)
-        status_timer.timeout.connect(refresh_server_status)
+        status_timer.timeout.connect(refresh_status_timer)
         box.finished.connect(status_timer.stop)
         status_timer.start(5000)
     quit_button = box.addButton("Quit", QMessageBox.ButtonRole.DestructiveRole)
@@ -1150,8 +1154,9 @@ def _show_no_tray_message(tray_icon: TrayIcon, parent: QWidget) -> None:
     if not refused:  # a refusal stays true with a tray
 
         def close_if_tray() -> None:
-            if (QSystemTrayIcon.isSystemTrayAvailable()
-                    and tray_icon.manager.foreign_server_port is None):
+            # Poll current status, not the last 5-second refresh: the server
+            # may have stopped just before the tray became available.
+            if QSystemTrayIcon.isSystemTrayAvailable() and not refresh_server_status():
                 box.close()
 
         tray_check = QtCore.QTimer(box)

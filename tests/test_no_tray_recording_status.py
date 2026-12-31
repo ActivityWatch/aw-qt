@@ -119,6 +119,35 @@ def test_no_managed_server_does_not_claim_to_record_or_to_have_failed(qapp, serv
         parent.close()
 
 
+@pytest.mark.parametrize("failed_at_startup", [True, False])
+def test_stopped_server_warning_survives_late_tray_until_recovery(qapp, server, failed_at_startup):
+    manager, module = server("import sys; sys.exit(1)" if failed_at_startup else "import time; time.sleep(60)")
+    if failed_at_startup:
+        assert module._process is not None
+        module._process.wait(timeout=5)
+    parent, box = show(manager)
+    try:
+        if not failed_at_startup:
+            module.stop()
+        # Exercise the actual tray timer callback before the slower status
+        # refresh fires: a tray appearing must not hide a stopped server.
+        tray_check = next(timer for timer in box.findChildren(QTimer) if timer.interval() == 1000)
+        with patch("aw_qt.trayicon.QSystemTrayIcon.isSystemTrayAvailable", return_value=True):
+            tray_check.timeout.emit()
+            assert box.isVisible()
+            assert "not running" in box.text()
+            dashboard = next(b for b in box.buttons() if b.text() == "Open Dashboard")
+            assert not dashboard.isEnabled()
+            # Once the server recovers, the tray really can replace the box.
+            module.stop()
+            server("import time; time.sleep(60)")
+            assert manager.get_module_status(module) is True
+            tray_check.timeout.emit()
+            assert not box.isVisible()
+    finally:
+        parent.close()
+
+
 def test_runtime_port_refusal_stays_visible_when_a_tray_appears(qapp, server):
     manager, module = server("import time; time.sleep(60)")
     parent, box = show(manager)
