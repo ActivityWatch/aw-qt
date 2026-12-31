@@ -1082,7 +1082,8 @@ def _show_no_tray_message(tray_icon: TrayIcon, parent: QWidget) -> None:
     """Say that ActivityWatch has no icon and whether it records; offer to quit.
 
     Not modal: the main event loop has to run meanwhile, because it restarts
-    crashed modules. If a tray turns up later, Qt adds the icon by itself.
+    crashed modules. If a tray turns up later, Qt adds the icon by itself and
+    the message closes unless a server failure still needs attention.
     """
     box = QMessageBox(parent)
     box.setWindowTitle("ActivityWatch")
@@ -1093,25 +1094,75 @@ def _show_no_tray_message(tray_icon: TrayIcon, parent: QWidget) -> None:
         box.setIcon(QMessageBox.Icon.Warning)
         box.setText("ActivityWatch is not recording.")
         box.setInformativeText(tray_icon._refusal_text())
-    else:
-        box.setIcon(QMessageBox.Icon.Information)
-        box.setText("ActivityWatch is running, but there is no place for its icon.")
-        box.setInformativeText(
-            "Your desktop has no system tray. Your activity is still recorded; "
-            f"see it at {tray_icon.root_url}.\n\n"
-            "On GNOME, the AppIndicator extension adds a place for the icon."
-        )
     ok = box.addButton(QMessageBox.StandardButton.Ok)
     if not refused:
         dashboard = box.addButton("Open Dashboard", QMessageBox.ButtonRole.ActionRole)
         assert dashboard is not None
+        # Any button closes a QMessageBox. Without the box there is no way to
+        # quit, so take that connection away.
+        dashboard.clicked.disconnect()
         dashboard.clicked.connect(lambda: tray_icon._open_dashboard())
+
+        def refresh_server_status() -> bool:
+            """Refresh the message and return whether a server warning remains."""
+            if tray_icon.manager.foreign_server_port is not None:
+                dashboard.setEnabled(False)
+                box.setIcon(QMessageBox.Icon.Warning)
+                box.setText("ActivityWatch is not recording.")
+                box.setInformativeText(tray_icon._refusal_text())
+                return True
+            # `started` is the desired state, and remains true after a crash.
+            # Only poll the selected server; an intentionally external server
+            # may have no managed module. Unknown liveness is not a failure.
+            statuses = [
+                tray_icon.manager.get_module_status(module)
+                for module in tray_icon.manager.modules
+                if module.name == tray_icon.manager.server_name
+            ]
+            stopped = bool(statuses) and all(status is False for status in statuses)
+            dashboard.setEnabled(not stopped)
+            box.setIcon(QMessageBox.Icon.Warning if stopped else QMessageBox.Icon.Information)
+            if stopped:
+                box.setText("ActivityWatch's server is not running.")
+                box.setInformativeText(
+                    "Your activity is not being recorded. Check the server log for "
+                    "the startup error, then quit and restart ActivityWatch."
+                )
+            else:
+                box.setText("ActivityWatch is running, but there is no place for its icon.")
+                box.setInformativeText(
+                    "Your desktop has no system tray. Open the dashboard to check "
+                    f"whether activity is being recorded: {tray_icon.root_url}.\n\n"
+                    "On GNOME, the AppIndicator extension adds a place for the icon."
+                )
+            return stopped
+
+        def refresh_status_timer() -> None:
+            refresh_server_status()
+
+        refresh_server_status()
+        status_timer = QtCore.QTimer(box)
+        status_timer.timeout.connect(refresh_status_timer)
+        box.finished.connect(status_timer.stop)
+        status_timer.start(5000)
     quit_button = box.addButton("Quit", QMessageBox.ButtonRole.DestructiveRole)
     # Closing the message in any other way than with Quit goes on recording.
     box.setDefaultButton(ok)
     box.setEscapeButton(ok)
     assert quit_button is not None
     quit_button.clicked.connect(lambda: exit(tray_icon.manager))
+    if not refused:  # a refusal stays true with a tray
+
+        def close_if_tray() -> None:
+            # Poll current status, not the last 5-second refresh: the server
+            # may have stopped just before the tray became available.
+            if QSystemTrayIcon.isSystemTrayAvailable() and not refresh_server_status():
+                box.close()
+
+        tray_check = QtCore.QTimer(box)
+        tray_check.timeout.connect(close_if_tray)
+        box.finished.connect(tray_check.stop)
+        tray_check.start(1000)
     box.show()
 
 

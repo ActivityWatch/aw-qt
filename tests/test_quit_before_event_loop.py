@@ -8,7 +8,8 @@ check hit this on Linux CI, which has no system tray.
 
 Each case runs ``trayicon.run`` in a child process under the offscreen Qt
 platform, which reports no system tray, and signals it once it reaches the
-state under test: the first tray-wait step, or the open "no system tray" message.
+state under test: the first tray-wait step, the open "no system tray" message, or
+the moment before ``app.exec()``.
 """
 
 import os
@@ -58,14 +59,27 @@ CHILD = textwrap.dedent(
         else:
             {b.text().replace("&", ""): b for b in box.buttons()}[name].click()
         state["stopped_after_click"] = Manager.stopped
+        state["open_after_click"] = box.isVisible()
         if name != "Quit":
             # Still running: only the signal ends it.
             singleShot(500, lambda: send(name))
 
+    def tray_turns_up(box):
+        trayicon.QSystemTrayIcon.isSystemTrayAvailable = staticmethod(lambda: True)
+        # The message looks for a tray once a second.
+        singleShot(2500, lambda: (state.update(open_after_click=box.isVisible()),
+                                  send(phase)))
+
+    class App(trayicon.QApplication):
+        def exec(self):
+            if phase == "pre-exec":
+                # After run()'s last check, before the event loop runs.
+                send("pre-exec")
+            return super().exec()
+
+    trayicon.QApplication = App
+
     def message(*args):
-        if phase == "pre-dialog":
-            # After run()'s last check, before the event loop runs.
-            send("pre-dialog")
         real_message(*args)
         box = args[1].findChild(trayicon.QMessageBox)
         print(box.text(), [b.text() for b in box.buttons()], flush=True)
@@ -74,6 +88,8 @@ CHILD = textwrap.dedent(
             threading.Timer(0.5, send, (phase,)).start()
         elif phase in ("OK", "close", "Open Dashboard", "Quit"):
             singleShot(200, lambda: click(phase))
+        elif phase in ("late tray", "refused, late tray"):
+            singleShot(200, lambda: tray_turns_up(box))
 
     trayicon._show_no_tray_message = message
     trayicon.autostart.is_supported = lambda: False
@@ -83,7 +99,8 @@ CHILD = textwrap.dedent(
         stopped = 0
         checked = 0
         modules = modules_bundled = modules_system = []
-        foreign_server_port = 5600 if phase == "refused" else None
+        foreign_server_port = 5600 if phase.startswith("refused") else None
+        server_name = None
 
         def stop_all(self):
             Manager.stopped += 1
@@ -99,6 +116,7 @@ CHILD = textwrap.dedent(
         code = e.code
     print(f"code={code} stopped={Manager.stopped} sent_in={state['sent_in']} "
           f"after_click={state.get('stopped_after_click')} "
+          f"open={state.get('open_after_click')} "
           f"dashboard={state.get('dashboard', False)}", flush=True)
     """
 )
@@ -143,7 +161,23 @@ def test_without_a_tray_aw_qt_goes_on_recording(how):
         pytest.fail(f"no supervision, or the signal was ignored: {e.stdout!r}")
     else:
         assert f"code=0 stopped=1 sent_in={how} after_click=0" in out.stdout, out
-        assert f"dashboard={how == 'Open Dashboard'}" in out.stdout, out
+        # The message has the only Quit, so looking at the dashboard keeps it.
+        opened = how == "Open Dashboard"
+        assert f"open={opened} dashboard={opened}" in out.stdout, out
+
+
+@pytest.mark.parametrize(
+    "phase, stays", [("late tray", False), ("refused, late tray", True)]
+)
+def test_no_tray_message_closes_when_a_tray_turns_up(phase, stays):
+    # That nothing records is still true with a tray, so that message stays.
+    try:
+        out = run_child("SIGTERM", phase)
+    except subprocess.TimeoutExpired as e:
+        pytest.fail(f"aw-qt ignored SIGTERM: {e.stdout!r}")
+    else:
+        assert f"code=0 stopped=1 sent_in={phase} " in out.stdout, out
+        assert f"open={stays} " in out.stdout, out
 
 
 def test_quit_in_the_no_tray_message_stops_the_modules():
@@ -168,15 +202,15 @@ def test_no_tray_message_does_not_claim_to_record_after_a_refusal():
         assert "code=0 stopped=1 sent_in=refused" in out.stdout, out
 
 
-def test_signal_just_before_the_no_tray_dialog_exits():
+def test_signal_just_before_the_event_loop_exits():
     # The signal is handled after run()'s last check but before the
     # event loop runs, so only the 0 ms re-check inside that loop can end it.
     try:
-        out = run_child("SIGTERM", "pre-dialog")
+        out = run_child("SIGTERM", "pre-exec")
     except subprocess.TimeoutExpired as e:
-        pytest.fail(f"aw-qt ignored SIGTERM just before the no-tray dialog: {e.stdout!r}")
+        pytest.fail(f"aw-qt ignored SIGTERM just before the event loop: {e.stdout!r}")
     else:
-        assert "code=0 stopped=1 sent_in=pre-dialog" in out.stdout, out
+        assert "code=0 stopped=1 sent_in=pre-exec" in out.stdout, out
 
 
 def test_run_resets_a_quit_left_over_from_an_earlier_exit(monkeypatch):
