@@ -2,10 +2,11 @@ import logging
 import os
 import sys
 import tempfile
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Mapping, MutableMapping, Sequence
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+import platformdirs
 import tomlkit
 from aw_core import dirs
 from aw_core.config import load_config_toml
@@ -57,6 +58,9 @@ def child_environment() -> Dict[str, str]:
 
 
 _LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+# awatcher's own default. aw-qt passes --port only for another one.
+AWATCHER_DEFAULT_PORT = 5600
 
 
 def bypass_proxy_for_local_server(env: "MutableMapping[str, str]") -> None:
@@ -132,6 +136,21 @@ def _using_legacy_testing_root() -> bool:
         return os.environ.get(ENV_VAR) == TESTING_PROFILE
 
 
+def port_config_names(profile: str) -> Tuple[str, str, str]:
+    """Where ``profile`` reads its port from: the file name of aw-server-rust,
+    the table in ``aw-server.toml`` and the table in ``aw-client.toml``.
+
+    aw-client reads ``[server-testing]`` in testing, whatever the root.
+    """
+    with _with_profile_env(profile):
+        legacy = _using_legacy_testing_root()
+    return (
+        f"config-{TESTING_PROFILE}.toml" if legacy else "config.toml",
+        f"server-{TESTING_PROFILE}" if legacy else "server",
+        f"server-{TESTING_PROFILE}" if is_testing(profile) else "server",
+    )
+
+
 def _is_named_profile(profile: str) -> bool:
     """True for sibling profiles that isolate under ``activitywatch-<name>/``."""
     return profile not in (DEFAULT_PROFILE, TESTING_PROFILE)
@@ -147,6 +166,39 @@ def _shared_root_config_dir(module: str) -> str:
     get_config_dir = getattr(dirs.get_config_dir, "__wrapped__", dirs.get_config_dir)
     with _with_profile_env(DEFAULT_PROFILE):
         return get_config_dir(module)
+
+
+def _rust_config_dir() -> str:
+    """Where aw-server-rust reads its config for the current profile.
+
+    aw-core's config dir on Windows is %LOCALAPPDATA%\\activitywatch\\activitywatch
+    (appauthor defaults to the appname), but aw-server-rust uses
+    %LOCALAPPDATA%\\activitywatch. Linux and macOS layouts already agree. The dir
+    is not created: an empty one invites settings, and the server makes its own.
+    """
+    return os.path.join(
+        platformdirs.user_config_dir(dirs._get_appname(), appauthor=False),
+        "aw-server-rust",
+    )
+
+
+def config_folder(rust_server: bool) -> str:
+    """The folder to show somebody who wants to change settings.
+
+    With aw-server-rust on Windows that is the parent of aw-core's config dir:
+    it holds the server's folder and, one level down, everybody else's.
+    """
+    with _spawn_env_lock:  # a start in the background may be rewriting AW_PROFILE
+        config_dir = dirs.get_config_dir(None)
+        if rust_server and sys.platform == "win32":
+            return os.path.dirname(_rust_config_dir())
+        return config_dir
+
+
+def _shared_root_rust_config(profile: str) -> str:
+    """Pre-isolation ``config-<profile>.toml`` under the bare ``activitywatch/`` root."""
+    with _with_profile_env(DEFAULT_PROFILE):
+        return os.path.join(_rust_config_dir(), f"config-{profile}.toml")
 
 
 def _read_toml_port(path: str) -> Optional[int]:
@@ -249,7 +301,7 @@ def _read_server_rust_port(profile: str) -> Optional[int]:
     the shared ``activitywatch/`` root so an old file is not silently ignored.
     """
     with _with_profile_env(profile):
-        config_dir = dirs.get_config_dir("aw-server-rust")
+        config_dir = _rust_config_dir()
         if _using_legacy_testing_root():
             return _read_toml_port(
                 os.path.join(config_dir, f"config-{TESTING_PROFILE}.toml")
@@ -258,18 +310,14 @@ def _read_server_rust_port(profile: str) -> Optional[int]:
         if port is not None:
             return port
     if _is_named_profile(profile):
-        return _read_toml_port(
-            os.path.join(
-                _shared_root_config_dir("aw-server-rust"), f"config-{profile}.toml"
-            )
-        )
+        return _read_toml_port(_shared_root_rust_config(profile))
     return None
 
 
 def _read_server_rust_host(profile: str) -> Optional[str]:
     """Read the bind address from aw-server-rust config, None if not set."""
     with _with_profile_env(profile):
-        config_dir = dirs.get_config_dir("aw-server-rust")
+        config_dir = _rust_config_dir()
         if _using_legacy_testing_root():
             return _read_toml_address(
                 os.path.join(config_dir, f"config-{TESTING_PROFILE}.toml")
@@ -278,11 +326,7 @@ def _read_server_rust_host(profile: str) -> Optional[str]:
         if host is not None:
             return host
     if _is_named_profile(profile):
-        return _read_toml_address(
-            os.path.join(
-                _shared_root_config_dir("aw-server-rust"), f"config-{profile}.toml"
-            )
-        )
+        return _read_toml_address(_shared_root_rust_config(profile))
     return None
 
 
@@ -293,7 +337,7 @@ def dashboard_auth(profile: str, port: int) -> Optional[Tuple[str, str]]:
     the credential itself. Missing or invalid auth must leave the URL plain.
     """
     with _with_profile_env(profile):
-        config_dir = dirs.get_config_dir("aw-server-rust")
+        config_dir = _rust_config_dir()
         filename = (
             f"config-{TESTING_PROFILE}.toml"
             if _using_legacy_testing_root()
@@ -301,11 +345,7 @@ def dashboard_auth(profile: str, port: int) -> Optional[Tuple[str, str]]:
         )
         paths = [os.path.join(config_dir, filename)]
     if _is_named_profile(profile):
-        paths.append(
-            os.path.join(
-                _shared_root_config_dir("aw-server-rust"), f"config-{profile}.toml"
-            )
-        )
+        paths.append(_shared_root_rust_config(profile))
     for path in paths:
         if not os.path.isfile(path):
             continue
@@ -368,6 +408,89 @@ def _read_aw_server_host(profile: str) -> Optional[str]:
         )
         return _read_section_host(shared_path, f"server-{profile}")
     return None
+
+
+def _read_aw_server_api_key(profile: str) -> Optional[str]:
+    """Read ``api_key`` from aw-server (Python) config, None if not set."""
+    with _with_profile_env(profile):
+        config_path = os.path.join(dirs.get_config_dir("aw-server"), "aw-server.toml")
+        legacy_testing = _using_legacy_testing_root()
+    section = f"server-{TESTING_PROFILE}" if legacy_testing else "server"
+    if _is_named_profile(profile) and not os.path.isfile(config_path):
+        config_path = os.path.join(
+            _shared_root_config_dir("aw-server"), "aw-server.toml"
+        )
+        section = f"server-{profile}"
+    auth = (_raw_toml_section(config_path, section) or {}).get("auth")
+    key = auth.get("api_key") if isinstance(auth, Mapping) else None
+    # aw-server ignores a key that is not a string, too.
+    return str(key) if isinstance(key, str) and key else None
+
+
+def _read_server_rust_api_key(profile: str) -> Optional[str]:
+    """Read ``api_key`` from aw-server-rust config, None if not set."""
+    with _with_profile_env(profile):
+        config_dir = _rust_config_dir()
+        legacy_testing = _using_legacy_testing_root()
+    filename = f"config-{TESTING_PROFILE}.toml" if legacy_testing else "config.toml"
+    config_path = os.path.join(config_dir, filename)
+    if _is_named_profile(profile) and not os.path.isfile(config_path):
+        config_path = _shared_root_rust_config(profile)
+    auth = _raw_toml_section(config_path, "auth") or {}
+    key = auth.get("api_key")
+    return str(key) if isinstance(key, str) and key else None
+
+
+# Which config to look into first if any server may be running, as in aw-client.
+ANY_SERVER = ("aw-server-rust", "aw-server")
+
+
+def server_api_key(
+    profile: str, port: int, servers: Sequence[str] = ANY_SERVER
+) -> Optional[str]:
+    """The API key of this profile's local server on ``port``, if it has one.
+
+    ``servers`` are the modules that may be that server, the likeliest first.
+    Unlike ``dashboard_auth`` this does not care which address the server
+    listens on: awatcher reaches it on localhost.
+    """
+    default_port = 5666 if is_testing(profile) else 5600
+    for server in servers:
+        if server == "aw-server":
+            server_port = _read_aw_server_port(profile)
+            key = _read_aw_server_api_key(profile)
+        else:
+            server_port = _read_server_rust_port(profile)
+            key = _read_server_rust_api_key(profile)
+        if key and (server_port or default_port) == port:
+            return key
+    return None
+
+
+def awatcher_api_key(
+    profile: str, port: int, servers: Sequence[str] = ANY_SERVER
+) -> Optional[str]:
+    """The key aw-awatcher needs from us to record into our server on ``port``.
+
+    awatcher itself only looks into the config of the default aw-server-rust.
+    A key we hand over wins over awatcher's own config, so there is none if the
+    user gave it a key, or if it reports to another computer or another port.
+    """
+    if os.environ.get("AW_API_KEY"):
+        return None
+    config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    own = (
+        _raw_toml_section(os.path.join(config_home, "awatcher", "config.toml"), "server")
+        or {}
+    )
+    if own.get("api-key") or own.get("api_key"):
+        return None
+    if str(own.get("host", "localhost")) not in _LOCAL_HOSTS:
+        return None
+    # aw-qt passes --port, which wins over the config, only for other ports.
+    if port == AWATCHER_DEFAULT_PORT and str(own.get("port", port)) != str(port):
+        return None
+    return server_api_key(profile, port, servers)
 
 
 def _read_server_port(

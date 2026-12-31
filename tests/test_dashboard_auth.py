@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 from aw_core import dirs
-from aw_qt.config import _with_profile_env, dashboard_auth
+from aw_qt.config import _rust_config_dir, _with_profile_env, dashboard_auth
 from aw_qt.trayicon import TrayIcon
 from aw_qt.manager import DASHBOARD_INFO_MAX_BYTES, Module
 
@@ -24,7 +24,8 @@ def authorize_listener(module):
 
 def write_config(profile, text, filename="config.toml"):
     with _with_profile_env(profile):
-        root = Path(dirs.get_config_dir("aw-server-rust"))
+        root = Path(_rust_config_dir())
+    root.mkdir(parents=True, exist_ok=True)
     path = root / filename
     path.write_text(text, encoding="utf-8")
     return path
@@ -147,7 +148,7 @@ def test_legacy_testing_uses_suffixed_file(tmp_path):
     write_config("default", 'port = 5666\n[auth]\napi_key = "default-secret"')
     with _with_profile_env("testing"):
         assert dirs.using_legacy_testing_root()
-        assert Path(dirs.get_config_dir("aw-server-rust")) == (
+        assert Path(_rust_config_dir()) == (
             tmp_path / "config" / "activitywatch" / "aw-server-rust"
         )
     legacy = write_config(
@@ -168,7 +169,7 @@ def test_named_profile_legacy_fallback_is_profile_specific(tmp_path):
     )
     assert legacy.parent == tmp_path / "config" / "activitywatch" / "aw-server-rust"
     with _with_profile_env("research"):
-        isolated = Path(dirs.get_config_dir("aw-server-rust"))
+        isolated = Path(_rust_config_dir())
         assert isolated == tmp_path / "config" / "activitywatch-research" / "aw-server-rust"
         assert not (isolated / "config.toml").exists()
     assert parse_qs(urlsplit(open_dashboard("research")).query) == {

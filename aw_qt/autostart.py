@@ -31,7 +31,8 @@ Backends (stdlib only, no extra dependencies):
 - macOS: a LaunchAgent plist at
   ``~/Library/LaunchAgents/net.activitywatch.aw-qt.plist`` with ``RunAtLoad``.
 - Windows: the ``HKCU\\...\\CurrentVersion\\Run`` registry value, *plus*
-  detection of the Startup-folder shortcut created by the installer.
+  detection of the Startup-folder shortcut created by the installer, for this
+  person or (installed as SYSTEM, by a company) for everybody.
 """
 
 import logging
@@ -64,6 +65,7 @@ WINDOWS_RUN_VALUE_NAME = APP_NAME
 # Created by the Inno Setup installer when the user ticks
 # "Start ActivityWatch when Windows starts" ({userstartup} in activitywatch-setup.iss)
 WINDOWS_STARTUP_SHORTCUT_NAME = f"{APP_NAME}.lnk"
+WINDOWS_EXPLORER_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer"
 
 # aw-tauri: entry name (`autostart_app_name` in its profile.rs), and the
 # shortcut its installer creates (aw-tauri.iss)
@@ -459,6 +461,11 @@ def _macos_disable() -> None:
 # If it is present we do *not* also write the Run key (that would start aw-qt
 # twice), and disabling removes both, otherwise the toggle would appear to do
 # nothing for everyone who ticked the installer checkbox.
+#
+# An installation as SYSTEM (Intune, SCCM, Group Policy) puts the shortcut into
+# the Startup folder for all users instead. It counts as "enabled" too, but only
+# an administrator can turn it off: Windows reads the switch of Task Manager for
+# that folder from HKLM and ignores the one in HKCU.
 # ---------------------------------------------------------------------------
 
 
@@ -500,6 +507,34 @@ def _windows_startup_shortcut(
     except OSError as e:
         logger.debug(f"Could not stat {shortcut}: {e}")
     return None
+
+
+def _windows_starts_for_all_users() -> bool:
+    """Whether the installer's shortcut for all users is there and switched on."""
+    if sys.platform == "win32":
+        import winreg
+
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE, rf"{WINDOWS_EXPLORER_KEY}\Shell Folders"
+            ) as key:
+                folder, _type = winreg.QueryValueEx(key, "Common Startup")
+            if not Path(str(folder), WINDOWS_STARTUP_SHORTCUT_NAME).is_file():
+                return False
+        except OSError as e:
+            logger.debug(f"Could not look into the Startup folder for all users: {e}")
+            return False
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                rf"{WINDOWS_EXPLORER_KEY}\StartupApproved\StartupFolder",
+            ) as key:
+                switch, _type = winreg.QueryValueEx(key, WINDOWS_STARTUP_SHORTCUT_NAME)
+        except OSError:
+            return True  # never switched
+        # An odd first byte means off
+        return not (switch and switch[0] % 2 == 1)
+    return False
 
 
 def _windows_run_value_name() -> str:
@@ -571,13 +606,17 @@ def _windows_delete_startup_shortcut(
 
 
 def _windows_is_enabled() -> bool:
-    if _is_default_profile() and _windows_startup_shortcut() is not None:
+    if _is_default_profile() and (
+        _windows_startup_shortcut() is not None or _windows_starts_for_all_users()
+    ):
         return True
     return _windows_run_value() is not None
 
 
 def _windows_enable() -> None:
-    if _is_default_profile() and _windows_startup_shortcut() is not None:
+    if _is_default_profile() and (
+        _windows_startup_shortcut() is not None or _windows_starts_for_all_users()
+    ):
         # The installer's shortcut belongs to the default profile. Adding its
         # Run key too would launch that profile twice.
         logger.info("Autostart already enabled via the Startup folder shortcut")
@@ -591,6 +630,12 @@ def _windows_disable() -> None:
     # named profile must never disable it while removing its own Run value.
     if _is_default_profile():
         _windows_delete_startup_shortcut()
+        if _windows_starts_for_all_users():
+            raise AutostartError(
+                "ActivityWatch was installed to start for everybody who uses this "
+                "computer. Only an administrator can turn that off, in Task Manager "
+                "under Startup apps."
+            )
 
 
 # ---------------------------------------------------------------------------
