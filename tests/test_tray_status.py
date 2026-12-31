@@ -437,9 +437,11 @@ def test_failed_module_does_not_block_later_crash_recovery(failure):
         if failure in ("log", "decode"):
             box.return_value.show.assert_called_once_with()
             assert "log" in box.return_value.setDetailedText.call_args.args[0].lower()
-        # Neither failure may keep the first crash active and starve later polls.
+        # The first crash is over: a later poll neither restarts nor reports it again.
+        launches, dialogs = first.start.call_count, box.call_count
         check_status()
-        assert second.start.call_count == 1
+        assert first.start.call_count == launches
+        assert box.call_count == dialogs
 
 
 def test_manual_restart_of_unlaunchable_module_reports_instead_of_raising():
@@ -551,6 +553,8 @@ def test_stale_restart_dialog_does_not_launch_another_copy(alive):
         on_restart = button.return_value.clicked.connect.call_args.args[0]
         module.start.reset_mock(side_effect=True)
         message_box.reset_mock()
+        attempts = tray._recent_restart_count(module)
+        assert attempts == 1
         # The watcher was started from Modules, or its current status cannot
         # be determined. Neither permits replacing its only process handle.
         stack.enter_context(
@@ -562,6 +566,8 @@ def test_stale_restart_dialog_does_not_launch_another_copy(alive):
         )
         on_restart()
         module.start.assert_not_called()
+        # Nothing was restarted, so no new automatic attempts are granted either.
+        assert tray._recent_restart_count(module) == attempts
         texts = [c.args[0] for c in message_box.return_value.setText.call_args_list]
         if isinstance(alive, Exception):
             # An unreadable status is reported as such, never as a failed launch.
@@ -631,3 +637,66 @@ def test_notify_toggle_is_refused_while_server_refused(monkeypatch):
     tray._show_refusal.assert_called_once_with()
     tray.manager._spawn_claimed.assert_not_called()
     assert app is not None
+
+
+def test_server_whose_port_check_fails_is_reported_once():
+    """A check that keeps raising must not hide the crash and fill the log."""
+    server, _ = make_module("aw-server", 1)
+    watcher, _ = make_module("aw-watcher-afk", 1)
+    manager = make_manager(server)
+    manager.modules.append(watcher)
+    tray = make_tray(server, manager)
+
+    with ExitStack() as stack:
+        single_shot = enter_tray_patches(stack, server)
+        server.start.side_effect = ValueError("bad config")
+        stack.enter_context(
+            patch.object(
+                server, "_probe_external_server", side_effect=ValueError("bad config")
+            )
+        )
+        stack.enter_context(patch.object(server, "read_log", return_value="log"))
+        stack.enter_context(patch.object(watcher, "start"))
+        box = stack.enter_context(patch("aw_qt.trayicon.QMessageBox"))
+        stack.enter_context(patch("aw_qt.trayicon.QPushButton"))
+        TrayIcon._build_rootmenu(tray)
+        check_status = scheduled_status_callback(single_shot)
+        log = stack.enter_context(patch("aw_qt.trayicon.logger.exception"))
+        for _ in range(4):
+            check_status()
+
+        box.return_value.show.assert_called_once_with()
+        assert "bad config" in box.return_value.setInformativeText.call_args.args[0]
+        assert server.started is False
+        watcher.start.assert_called_once_with(True, launch_guard=ANY)
+        # One for the port check, one for the restart, none for the later polls.
+        assert log.call_count == 2
+
+
+def test_menu_is_built_when_a_module_status_cannot_be_read():
+    module, _ = make_module("aw-server", 1)
+    manager = make_manager(module)
+    menu = MagicMock()
+    with patch.object(module, "is_alive", side_effect=ValueError("bad port")):
+        TrayIcon._build_modulemenu(SimpleNamespace(manager=manager), menu)
+    menu.addAction.return_value.setChecked.assert_called_once_with(False)
+
+
+def test_click_on_module_that_cannot_start_reports_instead_of_raising():
+    """An exception escaping the menu's Qt slot ends aw-qt."""
+    module = Module("aw-watcher-afk", Path("/gone/aw-watcher-afk"), "bundled")
+    manager = make_manager(module)
+    tray = make_tray(module, manager)
+    tray.persist_toggles = True
+    with ExitStack() as stack:
+        box = stack.enter_context(patch("aw_qt.trayicon.QMessageBox"))
+        persist = stack.enter_context(patch("aw_qt.trayicon.persist_module_autostart"))
+        stack.enter_context(
+            patch("aw_qt.manager.subprocess.Popen", side_effect=FileNotFoundError("gone"))
+        )
+        TrayIcon._on_module_clicked(tray, module)
+    box.return_value.show.assert_called_once_with()
+    assert "gone" in box.return_value.setText.call_args.args[0]
+    persist.assert_not_called()
+    assert module.started is False
+    assert not manager._starting

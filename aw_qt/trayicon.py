@@ -1,4 +1,5 @@
 import atexit
+import http.client
 import json
 import logging
 import os
@@ -8,6 +9,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
@@ -31,8 +34,10 @@ from . import autostart
 from .config import (
     SERVER_MODULES,
     child_environment,
+    config_folder,
     dashboard_auth,
     persist_module_autostart,
+    port_config_names,
 )
 from .manager import (
     AWATCHER_MODULE,
@@ -187,9 +192,34 @@ def open_webui(root_url: str) -> None:
     open_url(root_url)
 
 
+API_DOCS_URL = "https://docs.activitywatch.net/en/latest/api/rest.html"
+
+
+def _has_apibrowser(root_url: str) -> bool:
+    """Whether the server serves the API browser: aw-server does, aw-server-rust doesn't.
+
+    Asks for the page itself, since the tray can have adopted a server it didn't start.
+    """
+    # Past any proxy, like the browser: a proxy would look for its own localhost
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(root_url + "/api/", timeout=1):
+            return True
+    except urllib.error.HTTPError as e:
+        # aw-server-rust answers 401 instead of 404 when it has an API key
+        return e.code not in (401, 404)
+    except (OSError, ValueError, http.client.HTTPException):
+        # Not running, busy, or not a web server: let the browser show what is wrong
+        return True
+
+
 def open_apibrowser(root_url: str) -> None:
-    logger.info("Opening api browser")
-    open_url(root_url + "/api")
+    if _has_apibrowser(root_url):
+        logger.info("Opening api browser")
+        open_url(root_url + "/api")
+    else:
+        logger.info("This server has no api browser, opening the API documentation")
+        open_url(API_DOCS_URL)
 
 
 # Attributed so the click is counted as `qt-tray` on activitywatch.net/go/
@@ -265,6 +295,15 @@ def _show_open_dir_error(path: str, details: str) -> None:
     box.exec()
 
 
+def _show_warning(parent: Optional[QWidget], text: str) -> None:
+    box = QMessageBox(parent)
+    box.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
+    box.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setText(text)
+    box.show()
+
+
 class TrayIcon(QSystemTrayIcon):
     MAX_AUTO_RESTARTS = 3
     RESTART_WINDOW_SECONDS = 600  # 10 minutes
@@ -329,12 +368,35 @@ class TrayIcon(QSystemTrayIcon):
         return sum(1 for t in timestamps if t > cutoff)
 
     def _refusal_text(self) -> str:
+        # Windows cuts tray messages after 255 characters, so what to do comes
+        # first. On a first start the files don't exist yet: say what goes in.
+        # Otherwise they have the [server] line already (aw-core writes it), and
+        # a second one makes the file invalid, which stops every watcher.
+        port = self.manager.foreign_server_port
+        assert port is not None
+        free = port + 1 if port < 65535 else port - 1
+        rust_file, server_table, client_table = port_config_names(self.profile)
+        client = f'[{client_table}]\nport = "{free}"\ninto aw-client/aw-client.toml.'
+        if any(
+            m.name == "aw-server-rust" and m.foreign_server_port for m in self.manager.modules
+        ):
+            write = f"port = {free}\nat the top of aw-server-rust/{rust_file}, and\n{client}"
+        elif server_table == client_table:
+            write = (
+                f'[{server_table}]\nport = "{free}"\n'
+                "into aw-server/aw-server.toml and aw-client/aw-client.toml."
+            )
+        else:
+            write = (
+                f'[{server_table}]\nport = "{free}"\n'
+                f"into aw-server/aw-server.toml, and\n{client}"
+            )
         return (
-            f"The server on port {self.manager.foreign_server_port} could not be "
-            "confirmed as this account's; it may be another user's. Set another "
-            "port for this account in the aw-server and aw-client configs. If "
-            "you use that server on purpose, remove the server from "
-            "autostart_modules in the aw-qt config. Then restart ActivityWatch."
+            f"Port {port} is in use, maybe by another user. "
+            f"In the config folder, write\n{write}\n"
+            "If [...] is there, put port below it. Then restart.\n\n"
+            "If you use that server on purpose, remove the server from "
+            "autostart_modules in the aw-qt config."
         )
 
     def _show_refusal(self) -> None:
@@ -597,6 +659,9 @@ class TrayIcon(QSystemTrayIcon):
             url = f"http://{host}:{self.port}?" + urlencode({"token": key})
         open_webui(url)
 
+    def _config_folder(self) -> str:
+        return config_folder(self.manager.server_name == "aw-server-rust")
+
     def on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self._open_dashboard()
@@ -638,7 +703,7 @@ class TrayIcon(QSystemTrayIcon):
             "Open log folder", lambda: open_dir(aw_core.dirs.get_log_dir(None))
         )
         menu.addAction(
-            "Open config folder", lambda: open_dir(aw_core.dirs.get_config_dir(None))
+            "Open config folder", lambda: open_dir(self._config_folder())
         )
 
         if NOTIFY_MODULE in [m.name for m in self.manager.modules]:
@@ -682,34 +747,30 @@ class TrayIcon(QSystemTrayIcon):
                 logger.exception(f"Failed to read log for module {module.name}")
                 return "Unable to read the module log. See the aw-qt log for details."
 
-        def show_restart_warning(text: str) -> None:
-            error_box = QMessageBox(self._parent)
-            error_box.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
-            error_box.setTextFormat(QtCore.Qt.TextFormat.PlainText)
-            error_box.setIcon(QMessageBox.Icon.Warning)
-            error_box.setText(text)
-            error_box.show()
-
         def restart_manually(module: Module) -> None:
-            self._restart_timestamps.pop(module, None)
             # Unknown status (None) must not replace the only process
             # handle, nor be reported as a failed launch.
             status = self.manager.get_module_status(module)
             if status is None:
-                show_restart_warning(
+                _show_warning(
+                    self._parent,
                     f"Could not check whether module {module.name} is running,"
-                    " so it was not restarted. See the aw-qt log for details."
+                    " so it was not restarted. See the aw-qt log for details.",
                 )
                 return
             if status:
                 return
+            # Only a real restart earns a new set of automatic attempts.
+            self._restart_timestamps.pop(module, None)
             try:
                 self.manager.restart(module)
             except Exception as exc:
                 # Still unlaunchable: an exception escaping this Qt slot
                 # would abort the tray. Say why instead.
                 logger.exception(f"Failed to restart module {module.name}")
-                show_restart_warning(f"Could not start module {module.name}: {exc}")
+                _show_warning(
+                    self._parent, f"Could not start module {module.name}: {exc}"
+                )
 
         def show_module_failed_dialog(
             module: Module, launch_error: Optional[Exception] = None
@@ -777,6 +838,20 @@ class TrayIcon(QSystemTrayIcon):
                     # One broken module must not starve the rest of this poll.
                     logger.exception(f"Failed to handle stopped module {module.name}")
 
+        def server_port_unavailable(
+            module: Module,
+        ) -> Optional[Tuple[str, int, OSError]]:
+            # An ActivityWatch server that answers on the port is no obstacle:
+            # started by systemd or left over, and only busy for a moment when
+            # it was last asked. A restart adopts it again.
+            if module._probe_external_server(self.testing, timeout=1.0):
+                return None
+            address = module.get_server_address(self.testing)
+            if address is None:
+                return None
+            err = bind_error(address[1], host=address[0])
+            return None if err is None else (*address, err)
+
         def handle_unexpected_stop(module: Module) -> None:
             if module.exited_cleanly():
                 # A clean exit (code 0) is intentional, not a crash — e.g.
@@ -792,29 +867,25 @@ class TrayIcon(QSystemTrayIcon):
                 # repeated failure. Mirrors the manual toggle/restart paths.
                 self._restart_timestamps.pop(module, None)
                 return
-            # An ActivityWatch server that answers on the port is no obstacle:
-            # started by systemd or left over, and only busy for a moment when
-            # it was last asked. The restart below adopts it again.
-            if module.name in SERVER_MODULES and not module._probe_external_server(
-                self.testing, timeout=1.0
-            ):
-                address = module.get_server_address(self.testing)
-                if address is not None:
-                    host, port = address
-                    port_err = bind_error(port, host=host)
-                    if port_err is not None:
-                        logger.error(
-                            f"{module.name} cannot bind {host}:{port}: {port_err}"
-                        )
-                        try:
-                            show_server_port_unavailable_dialog(
-                                module, host, port, port_err
-                            )
-                        finally:
-                            # Clear this crash even if the dialog cannot be shown.
-                            module.stop()
-                            self._restart_timestamps.pop(module, None)
-                        return
+            unavailable = None
+            if module.name in SERVER_MODULES:
+                try:
+                    unavailable = server_port_unavailable(module)
+                except Exception:
+                    # Go on to the restart. It is limited to a few attempts and
+                    # ends in a dialog, while leaving here would come back with
+                    # every poll and never tell the user.
+                    logger.exception(f"Failed to check the port of {module.name}")
+            if unavailable is not None:
+                host, port, port_err = unavailable
+                logger.error(f"{module.name} cannot bind {host}:{port}: {port_err}")
+                try:
+                    show_server_port_unavailable_dialog(module, host, port, port_err)
+                finally:
+                    # Clear this crash even if the dialog cannot be shown.
+                    module.stop()
+                    self._restart_timestamps.pop(module, None)
+                return
             recent = self._recent_restart_count(module)
             if recent < self.MAX_AUTO_RESTARTS:
                 logger.info(
@@ -874,7 +945,16 @@ class TrayIcon(QSystemTrayIcon):
         Only an explicit click lands here. Crash restarts and shutdown go
         through ``Module.start``/``stop`` directly and never touch the config.
         """
-        enabled = self.manager.toggle(module)
+        try:
+            enabled = self.manager.toggle(module)
+        except Exception as exc:
+            # The program is gone or can't be executed. An exception escaping
+            # this Qt slot would abort aw-qt and leave the other modules behind.
+            logger.exception(f"Failed to start or stop module {module.name}")
+            _show_warning(
+                self._parent, f"Could not start or stop module {module.name}: {exc}"
+            )
+            return
         # Reset auto-restart timestamps for only the manually toggled copy.
         self._restart_timestamps.pop(module, None)
         if enabled is None:
@@ -911,7 +991,7 @@ class TrayIcon(QSystemTrayIcon):
 
             ac.setData(module)
             ac.setCheckable(True)
-            ac.setChecked(module.is_alive())
+            ac.setChecked(bool(self.manager.get_module_status(module)))
 
         for location, modules in [
             ("bundled", self.manager.modules_bundled),

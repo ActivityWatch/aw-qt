@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import logging
+import socket
 import threading
 import subprocess
 import platform
@@ -12,14 +13,19 @@ import urllib.request
 from pathlib import Path
 from glob import glob
 from time import monotonic, sleep
-from typing import Optional, List, Hashable, Set, Iterable, Dict, Tuple, Callable, ContextManager
+from typing import Optional, List, Hashable, Set, Iterable, Iterator, Dict, Tuple, Callable, ContextManager, Sequence
 from contextlib import contextmanager, nullcontext
 
 import aw_core
 import aw_core.dirs
 import platformdirs
 
-from .config import SERVER_MODULES, child_environment
+from .config import (
+    ANY_SERVER,
+    AWATCHER_DEFAULT_PORT,
+    SERVER_MODULES,
+    child_environment,
+)
 from .output import ensure_output_streams
 from .wayland import WAYLAND_WATCHER  # noqa: F401 - retained for existing imports
 from .wayland import (
@@ -29,6 +35,12 @@ from .wayland import (
 )
 
 logger = logging.getLogger(__name__)
+
+# What asking for /api/0/info raises when no ActivityWatch server answers on a port. Another
+# program there that doesn't speak HTTP gives an HTTPException, not an OSError.
+_NO_ANSWER = (OSError, http.client.HTTPException)
+# Two classes until Python 3.10.
+_TIMED_OUT = (socket.timeout, TimeoutError)
 
 # The path of aw_qt
 _module_dir = os.path.dirname(os.path.realpath(__file__))
@@ -45,7 +57,6 @@ def _log_modules(modules: List["Module"]) -> None:
 # The watcher the Linux bundle ships for Wayland: third-party, with its own CLI
 # and config (https://github.com/2e3s/awatcher).
 AWATCHER_MODULE = "aw-awatcher"
-AWATCHER_DEFAULT_PORT = 5600
 
 # aw-notify is opt-in: it is started only when the shared server-side setting
 # `aw-notify` has `enabled: true` (ActivityWatch/activitywatch#1435).
@@ -158,7 +169,7 @@ def read_notify_settings(port: int, timeout: float = 2.0) -> dict:
     try:
         with urllib.request.urlopen(_notify_settings_url(port), timeout=timeout) as resp:
             data = json.load(resp)
-    except (urllib.error.URLError, OSError, ValueError):
+    except (*_NO_ANSWER, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -198,7 +209,7 @@ def read_notify_enabled_or_none(port: int, timeout: float = 2.0) -> Optional[boo
     """
     try:
         return _read_notify_enabled_or_raise(port, timeout)
-    except (urllib.error.URLError, OSError, ValueError):
+    except (*_NO_ANSWER, ValueError):
         return None
 
 
@@ -213,7 +224,7 @@ def write_notify_enabled(port: int, enabled: bool, timeout: float = 2.0) -> bool
     """
     try:
         settings = _read_notify_settings_or_raise(port, timeout)
-    except (urllib.error.URLError, OSError, ValueError):
+    except (*_NO_ANSWER, ValueError):
         return False
     settings["enabled"] = enabled
     req = urllib.request.Request(
@@ -225,7 +236,7 @@ def write_notify_enabled(port: int, enabled: bool, timeout: float = 2.0) -> bool
     try:
         with urllib.request.urlopen(req, timeout=timeout):
             return True
-    except (urllib.error.URLError, OSError):
+    except _NO_ANSWER:
         return False
 
 
@@ -243,7 +254,7 @@ def read_supporter(port: int, timeout: float = 2.0) -> bool:
             timeout=timeout,
         ) as resp:
             value = json.load(resp)
-    except (urllib.error.URLError, OSError, ValueError):
+    except (*_NO_ANSWER, ValueError):
         return False
     return value is True
 
@@ -262,11 +273,9 @@ def wait_for_server(port: int, timeout: float = 60.0, interval: float = 0.5) -> 
     deadline = monotonic() + timeout
     while True:
         try:
-            with urllib.request.urlopen(
-                f"http://localhost:{port}/api/0/info", timeout=1.0
-            ):
+            with _server_info(port, timeout=1.0):
                 return True
-        except (urllib.error.URLError, OSError):
+        except _NO_ANSWER:
             pass
         if monotonic() >= deadline:
             return False
@@ -429,6 +438,38 @@ class _DashboardInfoSocket:
         return io.BufferedReader(_DashboardInfoReader(self.sock, self.deadline))
 
 
+@contextmanager
+def _server_info(port: int, timeout: float) -> Iterator[http.client.HTTPResponse]:
+    """The 200 response to GET /api/0/info from whatever listens on ``port``.
+
+    That may be any program, and the callers run on the Qt thread. ``timeout``
+    therefore covers the whole answer: urllib's restarts at every read, so a
+    listener that sends a byte now and then would freeze the tray. Raises one of
+    ``_NO_ANSWER`` if the answer is late, not HTTP or not a 200.
+    """
+    conn = http.client.HTTPConnection("localhost", port, timeout=timeout)
+    try:
+        try:
+            conn.connect()
+        except _TIMED_OUT as e:
+            # Proves nothing: on Windows, a closed port looks like that too. Keep
+            # it apart from a listener that took the request and is slow.
+            raise urllib.error.URLError(e) from e
+        # Not before connect(): Windows can use up the timeout on ::1 before it
+        # tries 127.0.0.1. connect() is bounded per address.
+        deadline = monotonic() + timeout
+        conn.request("GET", "/api/0/info")
+        with http.client.HTTPResponse(
+            _DashboardInfoSocket(conn.sock, deadline)  # type: ignore[arg-type]
+        ) as response:
+            response.begin()
+            if response.status != 200:
+                raise http.client.HTTPException(f"HTTP status {response.status}")
+            yield response
+    finally:
+        conn.close()
+
+
 def _server_data_roots(appname: str) -> Set[Path]:
     """Every per-user data root an aw-server could use for ``appname``.
 
@@ -473,21 +514,29 @@ def _own_device_ids(testing: bool) -> Set[str]:
         return _local_server_device_ids(profile_from_env(testing))
 
 
-def _listener_device_id(port: int, timeout: float = 5.0) -> Optional[str]:
-    """The ``device_id`` the server on ``port`` reports, or None if it can't be read.
+def _listener_identity(
+    port: int, timeout: float = 5.0
+) -> Optional[Tuple[Optional[str], Optional[str]]]:
+    """The ``device_id`` and ``hostname`` the server on ``port`` reports.
 
-    Patient: an unreadable id refuses the server until aw-qt restarts, so a busy
+    Each is None if the server doesn't report it (old versions have no
+    ``device_id``). The whole result is None if there was no valid answer.
+
+    Patient: a failed read refuses the server until aw-qt restarts, so a busy
     server of our own must get time to answer.
     """
     try:
-        with urllib.request.urlopen(
-            f"http://localhost:{port}/api/0/info", timeout=timeout
-        ) as response:
+        with _server_info(port, timeout) as response:
             info = json.loads(response.read(DASHBOARD_INFO_MAX_BYTES + 1))
-    except (OSError, ValueError, RecursionError, http.client.HTTPException):
+    except (*_NO_ANSWER, ValueError, RecursionError):
         return None
-    device_id = info.get("device_id") if isinstance(info, dict) else None
-    return (device_id.strip() or None) if isinstance(device_id, str) else None
+    if not isinstance(info, dict):
+        return None
+    device_id, hostname = (
+        (value.strip() or None) if isinstance(value, str) else None
+        for value in (info.get("device_id"), info.get("hostname"))
+    )
+    return device_id, hostname
 
 
 class Module:
@@ -506,6 +555,8 @@ class Module:
         self.dashboard_endpoint: Optional[Tuple[str, str, int]] = None
         # The port aw-qt's server uses, set by Manager.autostart.
         self.server_port: Optional[int] = None
+        # The servers it may report to, set by Manager before each start.
+        self.possible_servers: Sequence[str] = ANY_SERVER
         self._external_server: bool = False  # True if we detected an already-running server
         self._external_server_testing: bool = False
         self._external_server_port: Optional[int] = None
@@ -564,7 +615,14 @@ class Module:
             return None
         return host, port
 
-    def _probe_external_server(self, testing: bool, timeout: float = 0.2) -> bool:
+    def _probe_external_server(
+        self, testing: bool, timeout: float = 0.2, busy_is_alive: bool = False
+    ) -> bool:
+        """Whether a server answers on the port.
+
+        With ``busy_is_alive``, one that takes the request but doesn't reply in
+        time counts too: slow, not gone. A stopped server refuses the connection.
+        """
         # Reprobe an adopted endpoint without config/environment lookup: callers
         # such as Manager.start may hold _notify_lock during is_alive().
         port = self._external_server_port if self._external_server else self._get_server_port(testing)
@@ -572,27 +630,44 @@ class Module:
             return False
 
         try:
-            with urllib.request.urlopen(
-                f"http://localhost:{port}/api/0/info", timeout=timeout
-            ):
+            with _server_info(port, timeout):
                 self._external_server_port = port
                 return True
-        except (urllib.error.URLError, OSError):
+        except _TIMED_OUT:
+            # It took the request but is slow. _server_info() raises a timeout
+            # while connecting as URLError instead.
+            return busy_is_alive
+        except _NO_ANSWER:
             return False
 
     def _refusal_reason(self, port: int, testing: bool) -> Optional[str]:
         """Why the server already running on ``port`` must not be used, if so.
 
-        A listener that reports no readable ``device_id`` proves nothing, so it
-        is refused too. Without a local datastore (first run, or a server with
-        its data elsewhere) there is nothing to compare.
+        A listener that gives no valid answer is always refused: it could be
+        anybody's. With a local datastore, so is one without a ``device_id``.
+        Without a datastore (first run), a server on this computer is another
+        account's; one that names another host (Docker, a tunnel) is there on
+        purpose.
         """
+        # Ask first: the Python aw-server writes its device_id when it answers
+        # this, so a server of this account has one to compare with afterwards.
+        identity = _listener_identity(port)
+        if identity is None:
+            return "it gave no valid answer when asked whose datastore it serves"
+        listener_id, listener_host = identity
         local_ids = _own_device_ids(testing)
-        if not local_ids:
-            return None
-        listener_id = _listener_device_id(port)
         if listener_id in local_ids:
             return None
+        if not local_ids:
+            this_host = socket.gethostname().casefold()
+            if not listener_id or (listener_host or "").casefold() != this_host:
+                return None
+            return (
+                f"it runs on this computer, but its datastore (device_id "
+                f"{listener_id}) is not this user's, so it is probably another user's"
+            )
+        if not listener_id:
+            return "it reports no device_id, so it can't be confirmed as this user's"
         return (
             f"it serves another datastore (device_id {listener_id}, this user's "
             f"is {', '.join(sorted(local_ids))}), possibly another user's"
@@ -606,7 +681,7 @@ class Module:
         ):
             return self._external_server_probe_cache
 
-        alive = self._probe_external_server(testing)
+        alive = self._probe_external_server(testing, busy_is_alive=True)
         self._external_server_probe_cache = alive
         self._external_server_probe_cache_at = now
         return alive
@@ -723,7 +798,12 @@ class Module:
         exec_cmd = [str(self.path)]
         if testing and self.name != AWATCHER_MODULE:
             exec_cmd.append("--testing")
-        from .config import _read_server_port, _spawn_env_lock, dashboard_auth
+        from .config import (
+            _read_server_port,
+            _spawn_env_lock,
+            awatcher_api_key,
+            dashboard_auth,
+        )
         from .profile import profile_from_env
 
         endpoint = None
@@ -745,9 +825,14 @@ class Module:
                 # awatcher has its own config and knows neither profiles nor
                 # --testing, so it would record into the default instance. At its
                 # own default port, leave any custom awatcher config in charge.
-                port = self.server_port or _read_server_port(profile_from_env(testing))
+                profile = profile_from_env(testing)
+                port = self.server_port or _read_server_port(profile)
                 if port != AWATCHER_DEFAULT_PORT:
                     exec_cmd.extend(["--port", str(port)])
+                # Not as an argument: other users can see those in `ps`.
+                api_key = awatcher_api_key(profile, port, self.possible_servers)
+                if api_key:
+                    env["AW_API_KEY"] = api_key
         # logger.debug("Running: {}".format(exec_cmd))
 
         # Don't display a console window on Windows
@@ -943,6 +1028,10 @@ class Manager:
         # releasing _notify_lock.
         self._starting: Dict[str, Tuple[Module, object]] = {}
         self._status_errors: Set[Module] = set()
+        # The server whose settings the user would want to see: the last one that
+        # started, even after it is stopped, or that was refused, since the
+        # refusal message asks for another port. Until then, the first one tried.
+        self._chosen_server: Optional[str] = None
 
         self.discover_modules()
 
@@ -953,6 +1042,34 @@ class Manager:
     @property
     def modules_bundled(self) -> List[Module]:
         return [m for m in self.modules if m.type == "bundled"]
+
+    @property
+    def server_name(self) -> Optional[str]:
+        """The server in use or, while none is, the last one started or refused.
+
+        If there is none either, the first one that aw-qt tried to start.
+        """
+        in_use = [
+            m.name for m in self.modules if m.name in SERVER_MODULES and m.started
+        ]
+        if in_use and self._chosen_server not in in_use:
+            return in_use[0]
+        return self._chosen_server
+
+    def _possible_servers(self) -> List[str]:
+        """The server that runs or, if aw-qt didn't start it, all it may be.
+
+        A server that was already running can be the other one: aw-qt only knows
+        that something answers on the port.
+        """
+        name = self.server_name
+        started_here = any(
+            m.name == name and m.started and not m.adopted_external_server
+            for m in self.modules
+        )
+        if name and started_here:
+            return [name]
+        return sorted(ANY_SERVER, key=lambda server: server != name)
 
     def discover_modules(self) -> None:
         # These should always be bundled with aw-qt
@@ -1094,10 +1211,17 @@ class Manager:
                     ) and module.started:
                         module.stop()
 
+        module.possible_servers = self._possible_servers()
         try:
             module.start(self.testing, launch_guard=launch_guard)
         finally:
             with self._notify_lock:
+                if module.name in SERVER_MODULES and (
+                    module.started
+                    or module.foreign_server_port is not None
+                    or self._chosen_server is None
+                ):
+                    self._chosen_server = module.name
                 if self._starting.get(module.name) is request:
                     self._starting.pop(module.name, None)
                 self._stop_refused_dependents()
@@ -1318,7 +1442,7 @@ class Manager:
                     try:
                         enabled = _read_notify_enabled_or_raise(port)
                         break
-                    except (urllib.error.URLError, OSError, ValueError) as e:
+                    except (*_NO_ANSWER, ValueError) as e:
                         logger.warning(f"Could not read {NOTIFY_MODULE} setting: {e}")
                         sleep(1.0)
                 if enabled is None:
