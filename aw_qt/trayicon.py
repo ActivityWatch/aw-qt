@@ -1094,14 +1094,6 @@ def _show_no_tray_message(tray_icon: TrayIcon, parent: QWidget) -> None:
         box.setIcon(QMessageBox.Icon.Warning)
         box.setText("ActivityWatch is not recording.")
         box.setInformativeText(tray_icon._refusal_text())
-    else:
-        box.setIcon(QMessageBox.Icon.Information)
-        box.setText("ActivityWatch is running, but there is no place for its icon.")
-        box.setInformativeText(
-            "Your desktop has no system tray. Your activity is still recorded; "
-            f"see it at {tray_icon.root_url}.\n\n"
-            "On GNOME, the AppIndicator extension adds a place for the icon."
-        )
     ok = box.addButton(QMessageBox.StandardButton.Ok)
     if not refused:
         dashboard = box.addButton("Open Dashboard", QMessageBox.ButtonRole.ActionRole)
@@ -1110,6 +1102,39 @@ def _show_no_tray_message(tray_icon: TrayIcon, parent: QWidget) -> None:
         # quit, so take that connection away.
         dashboard.clicked.disconnect()
         dashboard.clicked.connect(lambda: tray_icon._open_dashboard())
+
+        def refresh_server_status() -> None:
+            # `started` is the desired state, and remains true after a crash.
+            # Only poll the selected server; an intentionally external server
+            # may have no managed module. Unknown liveness is not a failure.
+            statuses = [
+                tray_icon.manager.get_module_status(module)
+                for module in tray_icon.manager.modules
+                if module.name == tray_icon.manager.server_name
+            ]
+            stopped = bool(statuses) and all(status is False for status in statuses)
+            dashboard.setEnabled(not stopped)
+            box.setIcon(QMessageBox.Icon.Warning if stopped else QMessageBox.Icon.Information)
+            if stopped:
+                box.setText("ActivityWatch's server is not running.")
+                box.setInformativeText(
+                    "Your activity is not being recorded. Check the server log for "
+                    "the startup error, then quit and restart ActivityWatch.\n\n"
+                    "Your desktop has no system tray."
+                )
+            else:
+                box.setText("ActivityWatch is running, but there is no place for its icon.")
+                box.setInformativeText(
+                    "Your desktop has no system tray. Open the dashboard to check "
+                    f"whether activity is being recorded: {tray_icon.root_url}.\n\n"
+                    "On GNOME, the AppIndicator extension adds a place for the icon."
+                )
+
+        refresh_server_status()
+        status_timer = QtCore.QTimer(box)
+        status_timer.timeout.connect(refresh_server_status)
+        box.finished.connect(status_timer.stop)
+        status_timer.start(5000)
     quit_button = box.addButton("Quit", QMessageBox.ButtonRole.DestructiveRole)
     # Closing the message in any other way than with Quit goes on recording.
     box.setDefaultButton(ok)

@@ -100,6 +100,7 @@ CHILD = textwrap.dedent(
         checked = 0
         modules = modules_bundled = modules_system = []
         foreign_server_port = 5600 if phase.startswith("refused") else None
+        server_name = None
 
         def stop_all(self):
             Manager.stopped += 1
