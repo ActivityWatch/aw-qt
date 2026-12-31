@@ -750,6 +750,23 @@ def test_crash_after_a_recovery_is_handled_at_once(given_up):
     g.tray.showMessage.assert_called_once()
 
 
+@pytest.mark.parametrize("started_by", ["a new try", "the user"])
+def test_leave_it_off_in_an_old_dialog_spares_a_module_that_runs_again(
+    given_up, started_by
+):
+    g = given_up
+    if started_by == "the user":
+        g.manager.toggle(g.module)
+    else:
+        g.poll(after=601)
+        g.poll(after=201)
+    g.module._process.terminate.side_effect = g.crash
+    g.buttons["Leave it off"]()
+    assert g.module.started
+    g.module._process.terminate.assert_not_called()
+    assert "is running again" in g.tray.showMessage.call_args.args[1]
+
+
 @pytest.mark.parametrize(
     "choice",
     [

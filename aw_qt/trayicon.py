@@ -777,9 +777,14 @@ class TrayIcon(QSystemTrayIcon):
                 )
 
         def leave_off(module: Module) -> None:
-            self.manager.forget_given_up(module.name)
-            if module.started:  # it was tried again while the dialog was open
-                module.stop()
+            if not self.manager.leave_off(module):
+                self.showMessage(
+                    "ActivityWatch",
+                    f"Module {module.name} is running again, so it was not stopped."
+                    " You can stop it in the Modules menu.",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    5000,
+                )
 
         def show_module_failed_dialog(
             module: Module, launch_error: Optional[Exception] = None

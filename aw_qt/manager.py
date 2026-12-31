@@ -1328,6 +1328,26 @@ class Manager:
             if module.name == module_name:
                 self._failed_restarts.discard(module)
 
+    def leave_off(self, module: Module) -> bool:
+        """Stop trying a given-up module. False if it is running for good again.
+
+        The user may decide long after the module was given up. One that has
+        recovered since, or that they started themselves, keeps running.
+        """
+        with self._notify_lock:
+            tried = self._given_up.get(module)
+            just_tried = (
+                tried is not None
+                and monotonic() - tried <= RESTART_WINDOW / MAX_RESTARTS
+            )
+            if not just_tried and self.get_module_status(module):
+                return False
+            self._starting.pop(module.name, None)
+            self.forget_given_up(module.name)
+            if module.started:
+                module.stop()
+            return True
+
     def retry_given_up(self) -> None:
         """Start modules again that were given up a while ago."""
         for module, tried in list(self._given_up.items()):
