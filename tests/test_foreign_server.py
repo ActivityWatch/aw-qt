@@ -182,7 +182,7 @@ class TestAdoption:
 
     def test_first_run_refuses_a_listener_that_times_out(self, info_server):
         mod = Module("aw-server", Path("/nonexistent/aw-server"), "system")
-        with patch("aw_qt.manager.urllib.request.urlopen", side_effect=TimeoutError):
+        with patch("aw_qt.manager._server_info", side_effect=TimeoutError):
             reason = mod._refusal_reason(info_server.server_port, testing=False)
         assert reason and "no valid answer" in reason
 

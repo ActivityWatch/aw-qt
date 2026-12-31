@@ -94,7 +94,7 @@ def test_aw_qt_itself_and_its_modules_reach_the_local_server(monkeypatch):
     main_module = importlib.import_module("aw_qt.main")
     settings = MagicMock(autostart_modules=[], autostart_on_first_run=False, port=port)
     try:
-        assert not wait_for_server(port, timeout=0)
+        assert not read_supporter(port)
         with patch.object(
             main_module, "AwQtSettings", return_value=settings
         ), patch.object(main_module, "Manager") as manager, patch.object(

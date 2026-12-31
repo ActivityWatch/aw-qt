@@ -25,6 +25,9 @@ def bind_error(port: int, host: str = "127.0.0.1") -> Optional[OSError]:
     the servers' own setup (werkzeug sets allow_reuse_address), which also
     avoids false positives from TIME_WAIT sockets.
     """
+    if not 0 <= port <= 65535:
+        # The socket calls below raise OverflowError for it, not OSError.
+        return OSError(errno.EINVAL, "a port must be between 1 and 65535")
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
     connect_host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
     if _has_listener(connect_host, port, family):
