@@ -4,9 +4,11 @@ The OS layer is mocked throughout, so these tests never touch the real home
 directory or registry and run on any platform.
 """
 
+import contextlib
 import plistlib
 import subprocess
 import sys
+import types
 from pathlib import Path
 from unittest.mock import patch
 
@@ -503,6 +505,13 @@ class TestMacosBackend:
 class TestWindowsBackend:
     """The registry/filesystem leaves are mocked; this tests the precedence logic."""
 
+    @pytest.fixture(autouse=True)
+    def for_all_users(self):
+        with patch.object(
+            autostart, "_windows_starts_for_all_users", return_value=False
+        ) as starts:
+            yield starts
+
     def test_enabled_via_run_key(self):
         with patch.object(autostart, "_windows_startup_shortcut", return_value=None):
             with patch.object(
@@ -564,6 +573,89 @@ class TestWindowsBackend:
                 autostart._windows_disable()
                 autostart._windows_disable()
                 assert not autostart._windows_is_enabled()
+
+    def test_installed_for_all_users(self, for_all_users, monkeypatch):
+        """Installed as SYSTEM: on, not started twice, and not ours to turn off."""
+        for_all_users.return_value = True
+        monkeypatch.delenv("AW_PROFILE", raising=False)
+        with (
+            patch.object(autostart, "_windows_startup_shortcut", return_value=None),
+            patch.object(autostart, "_windows_run_value", return_value=None),
+            patch.object(autostart, "_windows_set_run_value") as set_value,
+            patch.object(autostart, "_windows_delete_run_value") as del_value,
+        ):
+            assert autostart._windows_is_enabled()
+            autostart._windows_enable()
+            set_value.assert_not_called()
+            with pytest.raises(autostart.AutostartError, match="administrator"):
+                autostart._windows_disable()
+            # An entry of their own is gone all the same
+            del_value.assert_called_once()
+
+            # The shortcut starts the default profile only
+            monkeypatch.setenv("AW_PROFILE", "research")
+            assert not autostart._windows_is_enabled()
+            autostart._windows_enable()
+            set_value.assert_called_once()
+            autostart._windows_disable()
+
+
+class TestWindowsStartsForAllUsers:
+    """The reader itself, with a registry made of a dict."""
+
+    SWITCH = (
+        rf"{autostart.WINDOWS_EXPLORER_KEY}\StartupApproved\StartupFolder",
+        "ActivityWatch.lnk",
+    )
+
+    @pytest.fixture
+    def registry(self, tmp_path, monkeypatch):
+        values = {
+            (rf"{autostart.WINDOWS_EXPLORER_KEY}\Shell Folders", "Common Startup"): str(
+                tmp_path
+            )
+        }
+
+        @contextlib.contextmanager
+        def open_key(root, path):
+            assert root == "HKLM"
+            if not any(key == path for key, _name in values):
+                raise FileNotFoundError(path)
+            yield path
+
+        def query(key, name):
+            if (key, name) not in values:
+                raise FileNotFoundError(name)
+            return values[key, name], 1
+
+        winreg = types.SimpleNamespace(
+            HKEY_LOCAL_MACHINE="HKLM", OpenKey=open_key, QueryValueEx=query
+        )
+        monkeypatch.setitem(sys.modules, "winreg", winreg)
+        monkeypatch.setattr(autostart.sys, "platform", "win32")
+        return values
+
+    def test_no_shortcut(self, registry):
+        assert not autostart._windows_starts_for_all_users()
+
+    def test_no_startup_folder_in_the_registry(self, registry):
+        registry.clear()
+        assert not autostart._windows_starts_for_all_users()
+
+    @pytest.mark.parametrize(
+        "switch, starts",
+        [
+            (None, True),  # never switched
+            (b"\x02" + bytes(11), True),
+            (b"\x06" + bytes(11), True),
+            (b"\x03" + bytes(11), False),  # switched off by an administrator
+        ],
+    )
+    def test_shortcut_and_switch(self, registry, tmp_path, switch, starts):
+        (tmp_path / "ActivityWatch.lnk").touch()
+        if switch is not None:
+            registry[self.SWITCH] = switch
+        assert autostart._windows_starts_for_all_users() is starts
 
 
 class TestProfileAwareEntries:
