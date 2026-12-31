@@ -1104,6 +1104,12 @@ def _show_no_tray_message(tray_icon: TrayIcon, parent: QWidget) -> None:
         dashboard.clicked.connect(lambda: tray_icon._open_dashboard())
 
         def refresh_server_status() -> None:
+            if tray_icon.manager.foreign_server_port is not None:
+                dashboard.setEnabled(False)
+                box.setIcon(QMessageBox.Icon.Warning)
+                box.setText("ActivityWatch is not recording.")
+                box.setInformativeText(tray_icon._refusal_text())
+                return
             # `started` is the desired state, and remains true after a crash.
             # Only poll the selected server; an intentionally external server
             # may have no managed module. Unknown liveness is not a failure.
@@ -1144,7 +1150,8 @@ def _show_no_tray_message(tray_icon: TrayIcon, parent: QWidget) -> None:
     if not refused:  # a refusal stays true with a tray
 
         def close_if_tray() -> None:
-            if QSystemTrayIcon.isSystemTrayAvailable():
+            if (QSystemTrayIcon.isSystemTrayAvailable()
+                    and tray_icon.manager.foreign_server_port is None):
                 box.close()
 
         tray_check = QtCore.QTimer(box)

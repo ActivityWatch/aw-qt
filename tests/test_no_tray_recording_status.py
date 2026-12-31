@@ -55,7 +55,7 @@ def server(tmp_path, monkeypatch):
 
 def show(manager):
     parent = QWidget()
-    tray = SimpleNamespace(manager=manager, root_url="http://localhost:5600")
+    tray = SimpleNamespace(manager=manager, root_url="http://localhost:5600", _refusal_text=lambda: "Port is in use; choose another port")
     with patch("aw_qt.trayicon.QSystemTrayIcon.isSystemTrayAvailable", return_value=False):
         _show_no_tray_message(tray, parent)
     box = parent.findChild(QMessageBox)
@@ -115,5 +115,20 @@ def test_no_managed_server_does_not_claim_to_record_or_to_have_failed(qapp, serv
         assert "not running" not in box.text()
         assert "still recorded" not in box.informativeText()
         assert "check whether activity is being recorded" in box.informativeText()
+    finally:
+        parent.close()
+
+
+def test_runtime_port_refusal_stays_visible_when_a_tray_appears(qapp, server):
+    manager, module = server("import time; time.sleep(60)")
+    parent, box = show(manager)
+    try:
+        module.foreign_server_port = 5600
+        box.findChild(QTimer).timeout.emit()
+        assert "not recording" in box.text()
+        assert "Port is in use" in box.informativeText()
+        with patch("aw_qt.trayicon.QSystemTrayIcon.isSystemTrayAvailable", return_value=True):
+            next(timer for timer in box.findChildren(QTimer) if timer.interval() == 1000).timeout.emit()
+        assert box.isVisible()
     finally:
         parent.close()
