@@ -705,11 +705,15 @@ def _windows_switched_off(kind: str, name: str) -> bool:
 
 
 def _windows_starts_at_login() -> bool:
-    """Whether one of aw-qt's own entries is there and not switched off."""
-    if (
-        _is_default_profile()
-        and _windows_startup_shortcut(WINDOWS_STARTUP_SHORTCUT_NAME) is not None
-        and not _windows_switched_off("StartupFolder", WINDOWS_STARTUP_SHORTCUT_NAME)
+    """Whether an entry that starts aw-qt is there and not switched off."""
+    if _is_default_profile() and (
+        _windows_starts_for_all_users()
+        or (
+            _windows_startup_shortcut(WINDOWS_STARTUP_SHORTCUT_NAME) is not None
+            and not _windows_switched_off(
+                "StartupFolder", WINDOWS_STARTUP_SHORTCUT_NAME
+            )
+        )
     ):
         return True
     return _windows_run_value() is not None and not _windows_switched_off(

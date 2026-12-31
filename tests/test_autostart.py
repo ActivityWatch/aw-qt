@@ -826,6 +826,10 @@ class TestTakeOverFromTauriOnWindows:
             "_windows_switched_off",
             lambda kind, name: (kind, name) in self.off,
         )
+        self.for_all_users = False
+        monkeypatch.setattr(
+            autostart, "_windows_starts_for_all_users", lambda: self.for_all_users
+        )
 
     def _first_run(self):
         with patch("aw_core.dirs.get_data_dir", return_value=str(self.startup)):
@@ -834,6 +838,18 @@ class TestTakeOverFromTauriOnWindows:
     def test_first_run_takes_over(self):
         self._first_run()
         assert set(self.run) == {"ActivityWatch"}
+
+    def test_takes_over_when_installed_for_all_users(self):
+        self.for_all_users = True
+        self._first_run()
+        assert self.run == {}
+
+    def test_named_profile_ignores_the_shortcut_for_all_users(self, monkeypatch):
+        self.for_all_users = True
+        monkeypatch.setenv("AW_PROFILE", "work")
+        self.run = {"aw-tauri-work": "aw-tauri.exe"}
+        assert not autostart.take_over_from_tauri()
+        assert "aw-tauri-work" in self.run
 
     def test_keeps_tauri_when_our_shortcut_is_switched_off(self):
         (self.startup / "ActivityWatch.lnk").write_text("lnk")
