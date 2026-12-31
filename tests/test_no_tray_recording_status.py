@@ -1,6 +1,7 @@
 """The no-tray message must reflect a server that failed during startup."""
 
 import os
+import subprocess
 import sys
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -30,6 +31,15 @@ def server(tmp_path, monkeypatch):
     monkeypatch.setattr(Module, "_get_server_port", lambda *a: None)
     manager = Manager(testing=True)
     script = tmp_path / "aw-server-rust"
+    # Windows cannot execute a shebang file. Use the current interpreter for
+    # this synthetic executable on every platform; Module.start still launches
+    # and publishes the real Popen handle that the status path polls.
+    real_popen = subprocess.Popen
+
+    def launch_fixture(command, **kwargs):
+        return real_popen([sys.executable, str(script), *command[1:]], **kwargs)
+
+    monkeypatch.setattr("aw_qt.manager.subprocess.Popen", launch_fixture)
     module = Module("aw-server-rust", script, "system")
     manager.modules = [module]
 
