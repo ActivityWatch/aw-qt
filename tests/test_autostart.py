@@ -96,6 +96,7 @@ class TestPublicApiErrorHandling:
             is_enabled=lambda: (_ for _ in ()).throw(OSError("boom")),
             enable=lambda: None,
             disable=lambda: None,
+            release_tauri=lambda: False,
         )
         with patch.object(autostart, "_get_backend", return_value=backend):
             assert autostart.is_enabled() is False
@@ -105,7 +106,10 @@ class TestPublicApiErrorHandling:
             raise OSError("read-only file system")
 
         backend = autostart._Backend(
-            is_enabled=lambda: False, enable=_boom, disable=_boom
+            is_enabled=lambda: False,
+            enable=_boom,
+            disable=_boom,
+            release_tauri=lambda: False,
         )
         with patch.object(autostart, "_get_backend", return_value=backend):
             with pytest.raises(autostart.AutostartError, match="read-only"):
@@ -705,6 +709,240 @@ class TestProfileAwareEntries:
             delete_shortcut.assert_not_called()
 
 
+class TestTakeOverFromTauri:
+    """Only one of the two apps may start at login (ActivityWatch/aw-tauri#388)."""
+
+    # What aw-tauri v0.14.6 writes using the auto-launch 0.5.0 crate.
+    ENTRY = (
+        "[Desktop Entry]\nType=Application\nVersion=1.0\nName=aw-tauri\n"
+        "Exec=/opt/aw-tauri \nStartupNotify=false\nTerminal=false"
+    )
+
+    @staticmethod
+    def _entry(home, name="aw-tauri", contents=ENTRY):
+        path = home / ".config" / "autostart" / f"{name}.desktop"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents)
+        return path
+
+    @pytest.fixture(autouse=True)
+    def on_linux(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+
+    def test_removes_only_this_profiles_entry(self, fake_home, monkeypatch):
+        default = self._entry(fake_home)
+        research = self._entry(fake_home, "aw-tauri-research")
+        assert autostart.take_over_from_tauri()
+        assert not default.exists()
+        assert research.exists()
+        assert not autostart.take_over_from_tauri()
+
+        self._entry(fake_home)
+        monkeypatch.setenv("AW_PROFILE", "research")
+        assert autostart.take_over_from_tauri()
+        assert not research.exists()
+        assert default.exists()
+
+    def test_ignores_xdg_config_home_like_aw_tauri(
+        self, fake_home, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+        entry = self._entry(fake_home)
+        assert autostart.take_over_from_tauri()
+        assert not entry.exists()
+
+    @pytest.mark.parametrize(
+        "line", ["Hidden=true", "X-GNOME-Autostart-enabled=false"]
+    )
+    def test_leaves_an_entry_that_is_switched_off(self, fake_home, line):
+        entry = self._entry(fake_home, contents=f"{self.ENTRY}\n{line}\n")
+        assert not autostart.take_over_from_tauri()
+        assert entry.exists()
+
+    def test_failure_does_not_raise(self, fake_home):
+        entry = self._entry(fake_home)
+        with patch.object(autostart, "_remove_file", side_effect=OSError("denied")):
+            assert not autostart.take_over_from_tauri()
+        assert entry.exists()
+
+    def test_first_run_takes_over(self, fake_home, tmp_path):
+        entry = self._entry(fake_home)
+        with patch("aw_core.dirs.get_data_dir", return_value=str(tmp_path)):
+            autostart.ensure_enabled_on_first_run()
+        assert not entry.exists()
+        assert autostart._linux_desktop_path().is_file()
+
+    def test_macos_removes_only_named_profiles(self, fake_home, monkeypatch):
+        agents = fake_home / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True)
+        entry = agents / "aw-tauri-research.plist"
+        entry.write_text("<plist/>")
+        assert not autostart._macos_release_tauri()
+        monkeypatch.setenv("AW_PROFILE", "research")
+        assert autostart._macos_release_tauri()
+        assert not entry.exists()
+
+    def test_macos_leaves_an_entry_that_is_switched_off(self, fake_home, monkeypatch):
+        import plistlib
+
+        monkeypatch.setenv("AW_PROFILE", "research")
+        entry = fake_home / "Library" / "LaunchAgents" / "aw-tauri-research.plist"
+        entry.parent.mkdir(parents=True)
+        entry.write_bytes(plistlib.dumps({"RunAtLoad": True, "Disabled": True}))
+        assert not autostart._macos_release_tauri()
+        entry.write_bytes(plistlib.dumps({"RunAtLoad": True, "Disabled": False}))
+        assert autostart._macos_release_tauri()
+
+
+class TestTakeOverFromTauriOnWindows:
+    """The Windows logic, with the registry and Task Manager's switches faked."""
+
+    @pytest.fixture(autouse=True)
+    def windows(self, monkeypatch, tmp_path):
+        self.run = {"aw-tauri": "aw-tauri.exe"}
+        self.off = set()
+        self.startup = tmp_path
+        monkeypatch.delenv("AW_PROFILE", raising=False)
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(autostart, "_command", lambda: ["aw-qt.exe"])
+        monkeypatch.setattr(autostart, "_windows_startup_dir", lambda: tmp_path)
+        monkeypatch.setattr(
+            autostart,
+            "_windows_run_value",
+            lambda name=None: self.run.get(name or autostart._windows_run_value_name()),
+        )
+        monkeypatch.setattr(
+            autostart,
+            "_windows_set_run_value",
+            lambda command: self.run.update(
+                {autostart._windows_run_value_name(): command}
+            ),
+        )
+        monkeypatch.setattr(
+            autostart, "_windows_delete_run_value", lambda name: self.run.pop(name)
+        )
+        monkeypatch.setattr(
+            autostart,
+            "_windows_switched_off",
+            lambda kind, name: (kind, name) in self.off,
+        )
+        self.for_all_users = False
+        monkeypatch.setattr(
+            autostart, "_windows_starts_for_all_users", lambda: self.for_all_users
+        )
+
+    def _first_run(self):
+        with patch("aw_core.dirs.get_data_dir", return_value=str(self.startup)):
+            autostart.ensure_enabled_on_first_run()
+
+    def test_first_run_takes_over(self):
+        self._first_run()
+        assert set(self.run) == {"ActivityWatch"}
+
+    def test_takes_over_when_installed_for_all_users(self):
+        self.for_all_users = True
+        self._first_run()
+        assert self.run == {}
+
+    def test_named_profile_ignores_the_shortcut_for_all_users(self, monkeypatch):
+        self.for_all_users = True
+        monkeypatch.setenv("AW_PROFILE", "work")
+        self.run = {"aw-tauri-work": "aw-tauri.exe"}
+        assert not autostart.take_over_from_tauri()
+        assert "aw-tauri-work" in self.run
+
+    def test_keeps_tauri_when_our_shortcut_is_switched_off(self):
+        (self.startup / "ActivityWatch.lnk").write_text("lnk")
+        self.off.add(("StartupFolder", "ActivityWatch.lnk"))
+        self._first_run()
+        assert "aw-tauri" in self.run
+
+        self.off.clear()
+        assert autostart.take_over_from_tauri()
+        assert "aw-tauri" not in self.run
+
+    def test_locked_shortcut_leaves_tauri_entries_as_they_were(self, monkeypatch):
+        self.run["ActivityWatch"] = "aw-qt.exe"
+        (self.startup / autostart.TAURI_STARTUP_SHORTCUT_NAME).write_text("lnk")
+
+        def locked(name=autostart.WINDOWS_STARTUP_SHORTCUT_NAME):
+            raise autostart.AutostartError(f"Could not remove {name}: locked")
+
+        monkeypatch.setattr(autostart, "_windows_delete_startup_shortcut", locked)
+        assert not autostart.take_over_from_tauri()
+        assert "aw-tauri" in self.run
+
+    def test_keeps_tauri_when_our_run_value_is_switched_off(self):
+        self.off.add(("Run", "ActivityWatch"))
+        self._first_run()
+        assert "ActivityWatch" in self.run
+        assert "aw-tauri" in self.run
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs the Windows registry")
+class TestWindowsRegistry:
+    """The registry helpers, on values that only this test uses."""
+
+    NAME = "aw-qt-test-tauri"
+
+    @pytest.fixture
+    def set_value(self):
+        import winreg
+
+        written = []
+
+        def key(path):
+            return winreg.CreateKeyEx(
+                winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_ALL_ACCESS
+            )
+
+        def set_value(path, name, kind, value):
+            written.append((path, name))
+            with key(path) as k:
+                winreg.SetValueEx(k, name, 0, kind, value)
+
+        yield set_value
+        for path, name in written:
+            with key(path) as k:
+                try:
+                    winreg.DeleteValue(k, name)
+                except FileNotFoundError:
+                    pass  # deleted by the takeover, as it should be
+
+    def test_take_over(self, monkeypatch, tmp_path, set_value):
+        import winreg
+
+        name, lnk = self.NAME, f"{self.NAME}.lnk"
+        monkeypatch.delenv("AW_PROFILE", raising=False)
+        monkeypatch.setattr(autostart, "TAURI_APP_NAME", name)
+        monkeypatch.setattr(autostart, "TAURI_STARTUP_SHORTCUT_NAME", lnk)
+        monkeypatch.setattr(autostart, "WINDOWS_STARTUP_SHORTCUT_NAME", "ours.lnk")
+        monkeypatch.setattr(autostart, "_windows_startup_dir", lambda: tmp_path)
+        (tmp_path / lnk).write_text("lnk")
+        (tmp_path / "ours.lnk").write_text("lnk")
+        set_value(autostart.WINDOWS_RUN_KEY, name, winreg.REG_SZ, "aw-tauri.exe")
+
+        def switch(first_byte):
+            approved = autostart.WINDOWS_STARTUP_APPROVED_KEY
+            for kind, value in (("Run", name), ("StartupFolder", lnk)):
+                data = bytes([first_byte]) + bytes(11)
+                set_value(f"{approved}\\{kind}", value, winreg.REG_BINARY, data)
+
+        # Otherwise nothing is taken over, whatever aw-tauri's switches say
+        assert autostart._windows_starts_at_login()
+
+        switch(3)
+        assert not autostart.take_over_from_tauri()
+        assert (tmp_path / lnk).exists()
+        assert autostart._windows_run_value(name) is not None
+
+        switch(2)
+        assert autostart.take_over_from_tauri()
+        assert not (tmp_path / lnk).exists()
+        assert autostart._windows_run_value(name) is None
+        assert (tmp_path / "ours.lnk").exists()
+
+
 class TestCommand:
     def test_frozen_bundle_uses_executable(self, monkeypatch):
         monkeypatch.delenv("APPIMAGE", raising=False)
@@ -735,7 +973,10 @@ class TestFirstRunEnable:
 
     @pytest.fixture
     def data_dir(self, tmp_path):
-        with patch("aw_core.dirs.get_data_dir", return_value=str(tmp_path)):
+        # The takeover would delete a real aw-tauri entry of whoever runs this
+        with patch("aw_core.dirs.get_data_dir", return_value=str(tmp_path)), patch(
+            "aw_qt.autostart.take_over_from_tauri"
+        ):
             yield tmp_path
 
     def test_enables_and_writes_marker(self, data_dir):
@@ -837,3 +1078,49 @@ def test_linux_detection_ignores_host_systemd(fake_home, monkeypatch):
     with patch.object(autostart.subprocess, "run", REAL_SUBPROCESS_RUN):
         assert autostart._linux_systemd_unit_is_enabled()
     assert not autostart._linux_systemd_unit_is_enabled()
+
+
+@pytest.mark.parametrize("profile", [None, "research"])
+def test_first_run_marker_failure_keeps_tauri_entry(
+    fake_home, tmp_path, monkeypatch, profile
+):
+    """The default-on startup path must persist its decision before taking over."""
+    if profile:
+        monkeypatch.setenv("AW_PROFILE", profile)
+    backend = autostart._get_backend("linux")
+    monkeypatch.setattr(autostart, "_get_backend", lambda platform_name=None: backend)
+    data_dir = tmp_path / "data"
+    marker = data_dir / autostart._first_run_marker_name()
+    tauri = (
+        fake_home
+        / ".config"
+        / "autostart"
+        / f"aw-tauri{autostart._profile_suffix()}.desktop"
+    )
+    tauri.parent.mkdir(parents=True)
+    tauri.write_text("[Desktop Entry]\nHidden=false\n")
+    write = autostart._write_text_atomic
+
+    def fail_marker(path, contents):
+        if path == marker:
+            raise PermissionError("marker directory is read-only")
+        write(path, contents)
+
+    with (
+        patch("aw_core.dirs.get_data_dir", return_value=str(data_dir)),
+        patch.object(autostart, "_write_text_atomic", side_effect=fail_marker),
+    ):
+        for _ in range(2):
+            autostart.ensure_enabled_on_first_run()
+            assert tauri.exists()
+            assert not marker.exists()
+
+    # Once recording succeeds the entry is taken over only once. Turning
+    # Tauri back on afterwards must survive the next default-on startup.
+    with patch("aw_core.dirs.get_data_dir", return_value=str(data_dir)):
+        autostart.ensure_enabled_on_first_run()
+        assert marker.exists()
+        assert not tauri.exists()
+        tauri.write_text("[Desktop Entry]\nHidden=false\n")
+        autostart.ensure_enabled_on_first_run()
+        assert tauri.exists()

@@ -11,6 +11,8 @@ Public API:
 - :func:`is_enabled` -- whether aw-qt is currently registered to start at login
 - :func:`enable` -- register aw-qt as a login item
 - :func:`disable` -- unregister aw-qt as a login item
+- :func:`take_over_from_tauri` -- remove aw-tauri's login item, so that only
+  one of the two apps starts at login
 
 (plus :func:`is_supported`, so callers can hide the option on platforms where
 no backend exists)
@@ -56,11 +58,19 @@ LAUNCH_AGENT_FILENAME = f"{LAUNCH_AGENT_LABEL}.plist"
 
 # Windows
 WINDOWS_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+WINDOWS_STARTUP_APPROVED_KEY = (
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved"
+)
 WINDOWS_RUN_VALUE_NAME = APP_NAME
 # Created by the Inno Setup installer when the user ticks
 # "Start ActivityWatch when Windows starts" ({userstartup} in activitywatch-setup.iss)
 WINDOWS_STARTUP_SHORTCUT_NAME = f"{APP_NAME}.lnk"
 WINDOWS_EXPLORER_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer"
+
+# aw-tauri: entry name (`autostart_app_name` in its profile.rs), and the
+# shortcut its installer creates (aw-tauri.iss)
+TAURI_APP_NAME = "aw-tauri"
+TAURI_STARTUP_SHORTCUT_NAME = f"{APP_NAME} (Tauri).lnk"
 
 # Fallback used when the packaged resources/aw-qt.desktop cannot be found
 _DESKTOP_TEMPLATE = """[Desktop Entry]
@@ -483,12 +493,14 @@ def _windows_startup_dir() -> Optional[Path]:
     return None
 
 
-def _windows_startup_shortcut() -> Optional[Path]:
+def _windows_startup_shortcut(
+    name: str = WINDOWS_STARTUP_SHORTCUT_NAME,
+) -> Optional[Path]:
     """Path to the installer-created Startup shortcut, if it exists."""
     startup_dir = _windows_startup_dir()
     if startup_dir is None:
         return None
-    shortcut = startup_dir / WINDOWS_STARTUP_SHORTCUT_NAME
+    shortcut = startup_dir / name
     try:
         if shortcut.is_file():
             return shortcut
@@ -530,14 +542,16 @@ def _windows_run_value_name() -> str:
     return APP_NAME if not suffix else f"{APP_NAME} ({_profile()})"
 
 
-def _windows_run_value() -> Optional[str]:
-    """The HKCU Run value for the active profile, or None if it is not set."""
+def _windows_run_value(name: Optional[str] = None) -> Optional[str]:
+    """An HKCU Run value (ours for the active profile), or None if it is not set."""
     if sys.platform == "win32":
         import winreg
 
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, WINDOWS_RUN_KEY) as key:
-                value, _type = winreg.QueryValueEx(key, _windows_run_value_name())
+                value, _type = winreg.QueryValueEx(
+                    key, name or _windows_run_value_name()
+                )
         except FileNotFoundError:
             return None
         except OSError as e:
@@ -561,7 +575,7 @@ def _windows_set_run_value(command: str) -> None:
             raise AutostartError(f"Could not write to the registry: {e}") from e
 
 
-def _windows_delete_run_value() -> None:
+def _windows_delete_run_value(name: Optional[str] = None) -> None:
     if sys.platform == "win32":
         import winreg
 
@@ -569,7 +583,7 @@ def _windows_delete_run_value() -> None:
             with winreg.OpenKey(
                 winreg.HKEY_CURRENT_USER, WINDOWS_RUN_KEY, 0, winreg.KEY_SET_VALUE
             ) as key:
-                winreg.DeleteValue(key, _windows_run_value_name())
+                winreg.DeleteValue(key, name or _windows_run_value_name())
         except FileNotFoundError:
             # Key or value is already gone
             pass
@@ -577,8 +591,10 @@ def _windows_delete_run_value() -> None:
             raise AutostartError(f"Could not write to the registry: {e}") from e
 
 
-def _windows_delete_startup_shortcut() -> None:
-    shortcut = _windows_startup_shortcut()
+def _windows_delete_startup_shortcut(
+    name: str = WINDOWS_STARTUP_SHORTCUT_NAME,
+) -> None:
+    shortcut = _windows_startup_shortcut(name)
     if shortcut is None:
         return
     try:
@@ -623,6 +639,113 @@ def _windows_disable() -> None:
 
 
 # ---------------------------------------------------------------------------
+# aw-tauri's login entry
+#
+# If both apps start at login, both sets of watchers write into the same
+# buckets and time is counted twice (ActivityWatch/aw-tauri#388). The app that
+# was switched on last owns the login entry. An entry that is switched off
+# starts nothing and is left alone, and so are those of other profiles.
+# ---------------------------------------------------------------------------
+
+
+def _tauri_entry_name() -> str:
+    return f"{TAURI_APP_NAME}{_profile_suffix()}"
+
+
+def _linux_release_tauri() -> bool:
+    # aw-tauri's auto-launch 0.5.0 uses home_dir()/.config/autostart in
+    # src/linux.rs::get_dir(), not config_dir() or $XDG_CONFIG_HOME.
+    path = _home() / ".config" / "autostart" / f"{_tauri_entry_name()}.desktop"
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return False
+    if not _desktop_entry_is_enabled(text):
+        return False
+    _remove_file(path)
+    return True
+
+
+def _macos_release_tauri() -> bool:
+    # Only named profiles use a LaunchAgent. The default profile is a login item
+    # called after the bundle, and both apps are "ActivityWatch.app": whichever
+    # is installed there is what starts, so there is nothing to remove.
+    if _is_default_profile():
+        return False
+    import plistlib
+
+    path = _home() / "Library" / "LaunchAgents" / f"{_tauri_entry_name()}.plist"
+    try:
+        contents = path.read_bytes()
+    except FileNotFoundError:
+        return False
+    try:
+        if plistlib.loads(contents).get("Disabled") is True:
+            return False
+    except Exception as e:
+        logger.debug(f"Could not parse {path}, treating it as active: {e}")
+    _remove_file(path)
+    return True
+
+
+def _windows_switched_off(kind: str, name: str) -> bool:
+    """Whether Task Manager has switched a login entry off (an odd first byte)."""
+    if sys.platform == "win32":
+        import winreg
+
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER, rf"{WINDOWS_STARTUP_APPROVED_KEY}\{kind}"
+            ) as key:
+                value, _type = winreg.QueryValueEx(key, name)
+        except OSError:
+            return False
+        return bool(value) and value[0] % 2 == 1
+    return False
+
+
+def _windows_starts_at_login() -> bool:
+    """Whether an entry that starts aw-qt is there and not switched off."""
+    if _is_default_profile() and (
+        _windows_starts_for_all_users()
+        or (
+            _windows_startup_shortcut(WINDOWS_STARTUP_SHORTCUT_NAME) is not None
+            and not _windows_switched_off(
+                "StartupFolder", WINDOWS_STARTUP_SHORTCUT_NAME
+            )
+        )
+    ):
+        return True
+    return _windows_run_value() is not None and not _windows_switched_off(
+        "Run", _windows_run_value_name()
+    )
+
+
+def _windows_release_tauri() -> bool:
+    # _windows_enable() does not undo Task Manager's switch. If aw-qt's entry is
+    # off there, removing aw-tauri's would leave neither app starting at login.
+    if not _windows_starts_at_login():
+        logger.info("aw-qt is switched off in Task Manager; keeping aw-tauri's entry")
+        return False
+    released = False
+    name = _tauri_entry_name()
+    # The shortcut is the removal that can fail (a locked file), so it goes first:
+    # if it does, aw-tauri's Run value is still untouched and nothing was half done.
+    # The installer's shortcut belongs to the default profile
+    if _is_default_profile():
+        shortcut = TAURI_STARTUP_SHORTCUT_NAME
+        if _windows_startup_shortcut(
+            shortcut
+        ) is not None and not _windows_switched_off("StartupFolder", shortcut):
+            _windows_delete_startup_shortcut(shortcut)
+            released = True
+    if _windows_run_value(name) is not None and not _windows_switched_off("Run", name):
+        _windows_delete_run_value(name)
+        released = True
+    return released
+
+
+# ---------------------------------------------------------------------------
 # platform dispatch
 # ---------------------------------------------------------------------------
 
@@ -631,12 +754,19 @@ class _Backend(NamedTuple):
     is_enabled: Callable[[], bool]
     enable: Callable[[], None]
     disable: Callable[[], None]
+    release_tauri: Callable[[], bool]
 
 
 _BACKENDS: Dict[str, _Backend] = {
-    "linux": _Backend(_linux_is_enabled, _linux_enable, _linux_disable),
-    "darwin": _Backend(_macos_is_enabled, _macos_enable, _macos_disable),
-    "windows": _Backend(_windows_is_enabled, _windows_enable, _windows_disable),
+    "linux": _Backend(
+        _linux_is_enabled, _linux_enable, _linux_disable, _linux_release_tauri
+    ),
+    "darwin": _Backend(
+        _macos_is_enabled, _macos_enable, _macos_disable, _macos_release_tauri
+    ),
+    "windows": _Backend(
+        _windows_is_enabled, _windows_enable, _windows_disable, _windows_release_tauri
+    ),
 }
 
 
@@ -713,6 +843,25 @@ def disable() -> None:
     logger.info("Disabled autostart")
 
 
+def take_over_from_tauri() -> bool:
+    """Remove aw-tauri's active login entry of this profile. True if it had one.
+
+    Call this after :func:`enable`. Never raises: aw-qt is registered by then,
+    and a leftover entry of aw-tauri is no reason to report that as failed.
+    """
+    backend = _get_backend()
+    if backend is None:
+        return False
+    try:
+        released = backend.release_tauri()
+    except Exception as e:
+        logger.warning(f"Could not remove aw-tauri's login entry: {e}")
+        return False
+    if released:
+        logger.info("Removed aw-tauri's login entry; aw-qt starts at login instead")
+    return released
+
+
 FIRST_RUN_MARKER = "autostart-first-run"
 
 
@@ -749,5 +898,14 @@ def ensure_enabled_on_first_run() -> None:
             f"Could not enable autostart on first run (will retry next launch): {e}"
         )
         return
-    _write_text_atomic(marker, "start-at-login was enabled on first run\n")
+    # Persist the one-time decision before changing another app's login entry.
+    # If this fails, retrying must leave a user's Tauri preference alone.
+    try:
+        _write_text_atomic(marker, "start-at-login was enabled on first run\n")
+    except OSError as e:
+        logger.warning(
+            f"Could not record first-run autostart (leaving Tauri unchanged): {e}"
+        )
+        return
+    take_over_from_tauri()
     logger.info("Enabled start-at-login on first run")
