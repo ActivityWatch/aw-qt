@@ -919,12 +919,17 @@ class Module:
         if sys.platform == "win32" and self.path.suffix.lower() in (".bat", ".cmd"):
             # `poetry install` makes .cmd files, so after a build from source
             # `process` is a cmd.exe and the module is its child. terminate()
-            # would end only the cmd.exe. If taskkill fails, stop() still does that.
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
-                capture_output=True,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
+            # would end only the cmd.exe.
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                    capture_output=True,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                    timeout=MODULE_STOP_TIMEOUT,
+                )
+            except (OSError, subprocess.TimeoutExpired) as e:
+                logger.warning(f"taskkill failed for module {self.name}: {e}")
+                process.terminate()
         else:
             process.terminate()
 
