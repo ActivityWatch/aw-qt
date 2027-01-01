@@ -979,3 +979,17 @@ class TestShutdownLockOrder:
                 _spawn_env_lock.release()
             starter.join(2)
             assert not starter.is_alive()
+
+
+def test_bundled_modules_are_found_in_a_folder_with_brackets(tmp_path):
+    # Read as a pattern, "[tools]" matches one letter and never the folder itself.
+    folder = tmp_path / "[tools]" / "activitywatch"
+    suffix = ".exe" if sys.platform == "win32" else ""
+    for name in ("aw-server", "aw-watcher-afk"):
+        (folder / name).mkdir(parents=True)
+        program = folder / name / (name + suffix)
+        program.touch()
+        program.chmod(0o755)
+
+    found = manager_module._discover_modules_in_directory(str(folder))
+    assert {m.name for m in found} == {"aw-server", "aw-watcher-afk"}
