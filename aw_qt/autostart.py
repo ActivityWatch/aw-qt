@@ -226,6 +226,9 @@ def _linux_systemd_unit_is_enabled() -> bool:
     Detects the 'managed elsewhere' case where a package manager or the user
     configured ActivityWatch via systemd instead of an XDG .desktop file.
     Detection only — we never write to systemd units.
+
+    `enabled-runtime` does not count: that link lives in /run/user and is gone
+    after the next logout or reboot, so aw-qt would not start.
     """
     unit = _linux_systemd_unit_name()
     try:
@@ -235,7 +238,7 @@ def _linux_systemd_unit_is_enabled() -> bool:
             text=True,
             timeout=5,
         )
-        return result.stdout.strip() in ("enabled", "enabled-runtime")
+        return result.stdout.strip() == "enabled"
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as e:
         logger.debug(f"systemctl check for {unit} skipped: {e}")
         return False
@@ -318,6 +321,12 @@ def _with_exec(desktop_entry: str, exec_value: str) -> str:
 
 
 def _linux_is_enabled() -> bool:
+    # The systemd user unit starts aw-qt whatever the XDG entries say, so a
+    # Hidden=true override must not make an enabled unit read as "off".
+    return _linux_xdg_is_enabled() or _linux_systemd_unit_is_enabled()
+
+
+def _linux_xdg_is_enabled() -> bool:
     # User-level file takes precedence over system-wide entries (XDG spec).
     path = _linux_desktop_path()
     if path.is_file():
@@ -338,15 +347,20 @@ def _linux_is_enabled() -> bool:
                 return True
             return _desktop_entry_is_enabled(text)
 
-    # Fall through to systemd user units — some distros/packages configure
-    # ActivityWatch via systemd instead of (or alongside) XDG autostart.
-    if _linux_systemd_unit_is_enabled():
-        return True
-
     return False
 
 
 def _linux_enable() -> None:
+    if _linux_systemd_unit_is_enabled():
+        # The systemd user unit already starts aw-qt at login. An XDG entry on
+        # top of it would start a second copy, which the instance lock kills.
+        # Leave existing XDG files alone: a Hidden=true override may be what
+        # keeps a system-wide entry from doing the same.
+        logger.info(
+            "Autostart already enabled by systemd user unit %s",
+            _linux_systemd_unit_name(),
+        )
+        return
     if _linux_system_entry_exists():
         # Check whether the system entry itself is disabled (Hidden=true).
         # If so, just removing the user file leaves startup off — write an
@@ -377,6 +391,14 @@ def _linux_disable() -> None:
         _write_text_atomic(_linux_desktop_path(), "[Desktop Entry]\nHidden=true\n")
     else:
         _remove_file(_linux_desktop_path())
+    if _linux_systemd_unit_is_enabled():
+        # We never write to systemd units, so aw-qt still starts at login.
+        # Say so instead of reporting success.
+        unit = _linux_systemd_unit_name()
+        raise AutostartError(
+            f"aw-qt starts at login from the systemd user unit {unit}. "
+            f"Turn it off with: systemctl --user disable {unit}"
+        )
 
 
 # ---------------------------------------------------------------------------

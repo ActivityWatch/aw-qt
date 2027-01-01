@@ -310,6 +310,8 @@ class TrayIcon(QSystemTrayIcon):
 
     # (probe sequence number, enabled), emitted from the autostart probe thread
     _autostart_probed = QtCore.pyqtSignal(int, bool)
+    # (enable_requested, error text), emitted from the autostart toggle thread
+    _autostart_toggle_finished = QtCore.pyqtSignal(bool, str)
 
     def __init__(
         self,
@@ -337,7 +339,9 @@ class TrayIcon(QSystemTrayIcon):
         self._autostart_action: Optional[QAction] = None
         self._autostart_probe_seq = 0
         self._autostart_probe_running = False
+        self._autostart_toggle_running = False
         self._autostart_probed.connect(self._apply_autostart_probe)
+        self._autostart_toggle_finished.connect(self._apply_autostart_toggle)
         self._notify_action: Optional[QAction] = None
         self._support_action: Optional[QAction] = None
         self._gnome_action: Optional[QAction] = None
@@ -425,8 +429,9 @@ class TrayIcon(QSystemTrayIcon):
         stays in place meanwhile. Only the newest probe's result is applied,
         and a probe already in flight is reused unless `force` is set (after
         a toggle, an older probe may report the state from before it).
+        While a toggle runs there is nothing to read yet; it refreshes when done.
         """
-        if self._autostart_action is None:
+        if self._autostart_action is None or self._autostart_toggle_running:
             return
         if self._autostart_probe_running and not force:
             return
@@ -600,25 +605,56 @@ class TrayIcon(QSystemTrayIcon):
         self._refresh_notify_action()
 
     def _on_autostart_toggled(self) -> None:
-        """Enable/disable starting ActivityWatch at login."""
+        """Enable/disable starting ActivityWatch at login.
+
+        On Linux this can run `systemctl --user is-enabled` (up to its 5 s
+        timeout), so the change happens on a worker and comes back through
+        ``_autostart_toggle_finished``; the tray keeps painting meanwhile.
+        """
         if self._autostart_action is None:
             return
         # The action is checkable, so it already holds the state the user asked for
         checked = self._autostart_action.isChecked()
-        try:
-            if checked:
-                autostart.enable()
-            else:
-                autostart.disable()
-        except autostart.AutostartError as e:
-            logger.error(f"Failed to change autostart setting: {e}")
+        # Keep the stale state from being clicked again while the change runs,
+        # also when a probe from before the click finishes or the menu reopens.
+        self._autostart_toggle_running = True
+        self._autostart_probe_seq += 1
+        self._autostart_action.setEnabled(False)
+
+        def apply_change() -> None:
+            error = ""
+            try:
+                if checked:
+                    autostart.enable()
+                else:
+                    autostart.disable()
+            except autostart.AutostartError as e:
+                error = str(e)
+            try:
+                self._autostart_toggle_finished.emit(checked, error)
+            except RuntimeError:
+                pass  # tray already deleted
+
+        # Not a daemon: quitting right after the click must still save the change.
+        threading.Thread(
+            target=apply_change, name="autostart-toggle", daemon=False
+        ).start()
+
+    def _apply_autostart_toggle(self, checked: bool, error: str) -> None:
+        """Show a failed change and always re-read the real state."""
+        self._autostart_toggle_running = False
+        if self._autostart_action is None:
+            return
+        if error:
+            logger.error(f"Failed to change autostart setting: {error}")
             box = QMessageBox(self._parent)
             box.setIcon(QMessageBox.Icon.Warning)
             action = "enable" if checked else "disable"
             box.setText(f"Could not {action} starting ActivityWatch at login.")
-            box.setDetailedText(str(e))
+            box.setDetailedText(error)
             box.show()
-        # Always reflect the real state, the toggle may have failed
+        # Always reflect the real state, the toggle may have failed. The item
+        # still shows what was asked for, so it stays disabled until the probe lands.
         self._refresh_autostart_action(force=True)
 
     def _open_dashboard(self) -> None:

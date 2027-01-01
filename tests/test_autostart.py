@@ -365,10 +365,12 @@ class TestLinuxBackend:
         with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
             assert autostart._linux_systemd_unit_is_enabled()
 
-    def test_systemd_unit_enabled_runtime_detected(self, fake_home):
-        """enabled-runtime is treated the same as enabled."""
+    def test_runtime_enabled_unit_does_not_replace_the_xdg_entry(self, fake_home):
+        """A runtime enable is gone after logout, so enable() must still write its entry."""
         with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled-runtime\n")):
-            assert autostart._linux_systemd_unit_is_enabled()
+            assert not autostart._linux_is_enabled()
+            autostart._linux_enable()
+        assert autostart._linux_xdg_is_enabled()
 
     def test_systemd_unit_disabled_returns_false(self, fake_home):
         """_linux_systemd_unit_is_enabled() returns False for 'disabled'."""
@@ -386,6 +388,62 @@ class TestLinuxBackend:
         monkeypatch.setenv("XDG_CONFIG_DIRS", str(tmp_path))
         with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
             assert autostart._linux_is_enabled()
+
+    def test_enable_is_a_noop_when_systemd_unit_enabled(self, fake_home):
+        """Enabling while the unit already starts aw-qt must not add an XDG entry."""
+        with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
+            autostart._linux_enable()
+        assert not autostart._linux_desktop_path().exists()
+
+    def test_hidden_override_does_not_mask_enabled_unit(self, fake_home):
+        """Hidden=true only hides XDG entries; the unit still starts aw-qt."""
+        path = autostart._linux_desktop_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("[Desktop Entry]\nHidden=true\n", encoding="utf-8")
+        assert not autostart._linux_is_enabled()
+        with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
+            assert autostart._linux_is_enabled()
+
+    @needs_posix_xdg_dirs
+    def test_enable_keeps_system_entry_hidden_when_unit_enabled(
+        self, fake_home, monkeypatch, tmp_path
+    ):
+        """Dropping the override would start aw-qt from the system entry too."""
+        system_dir = tmp_path / "xdg" / "autostart"
+        system_dir.mkdir(parents=True)
+        (system_dir / "aw-qt.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nExec=aw-qt\nHidden=false\n"
+        )
+        monkeypatch.setenv("XDG_CONFIG_DIRS", str(tmp_path / "xdg"))
+        autostart._linux_disable()  # writes the Hidden=true override
+        with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
+            autostart._linux_enable()
+            assert autostart._linux_is_enabled()
+        assert not autostart._linux_xdg_is_enabled()
+
+    def test_disable_raises_when_systemd_unit_enabled(self, fake_home):
+        """Disabling a unit-managed start must explain itself instead of no-oping."""
+        with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
+            with pytest.raises(autostart.AutostartError) as excinfo:
+                autostart._linux_disable()
+        assert "systemctl --user disable" in str(excinfo.value)
+        assert not autostart._linux_desktop_path().exists()
+
+    def test_disable_removes_duplicate_xdg_entry_beside_enabled_unit(self, fake_home):
+        """Earlier versions wrote an entry next to the unit: untick must clear it."""
+        autostart._linux_enable()
+        assert autostart._linux_xdg_is_enabled()
+        with patch.object(autostart.subprocess, "run", return_value=self._mock_run("enabled\n")):
+            with pytest.raises(autostart.AutostartError):
+                autostart._linux_disable()
+        assert not autostart._linux_desktop_path().exists()
+
+    def test_disable_still_removes_user_entry_when_unit_disabled(self, fake_home):
+        """The systemd guard must not break the ordinary XDG disable path."""
+        autostart._linux_enable()
+        assert autostart._linux_desktop_path().is_file()
+        autostart._linux_disable()
+        assert not autostart._linux_desktop_path().exists()
 
     def test_systemd_not_checked_when_xdg_file_found(self, fake_home, monkeypatch, tmp_path):
         """_linux_is_enabled() short-circuits on XDG; systemctl is never called."""
