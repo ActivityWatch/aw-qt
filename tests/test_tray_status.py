@@ -29,6 +29,7 @@ def make_tray(module, manager, timestamps=None):
         _build_modulemenu=MagicMock(),
         _on_notify_toggled=MagicMock(),
         _refresh_notify_action=MagicMock(),
+        _set_notify_available=MagicMock(),
         _refresh_support_action=MagicMock(),
         setContextMenu=MagicMock(),
         showMessage=MagicMock(),
@@ -46,7 +47,6 @@ def enter_tray_patches(stack, module):
     stack.enter_context(patch("aw_qt.trayicon.QMenu"))
     stack.enter_context(patch("aw_qt.trayicon.QIcon"))
     stack.enter_context(patch("aw_qt.trayicon.autostart.is_supported", return_value=False))
-    stack.enter_context(patch("aw_qt.trayicon.read_notify_enabled", return_value=False))
 
     def start(testing, launch_guard):
         with launch_guard() as allowed:
@@ -327,6 +327,41 @@ def test_notify_toggle_retains_only_saved_state_when_refresh_fails(
     assert tray.manager._start_notify_locked.call_count == int(saved and checked)
     assert tray.manager.stop_notify.call_count == int(saved and not checked)
     assert tray._notify_generation == 1
+    assert app is not None
+
+
+def test_notify_save_failure_does_not_blame_a_starting_server(monkeypatch):
+    """The toggle is only clickable once aw-server answered (any HTTP status),
+    so a failed save must not tell the user to wait for it to start."""
+    from PyQt6.QtGui import QAction
+    from PyQt6.QtWidgets import QApplication
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    action = QAction("Enable notifications")
+    action.setCheckable(True)
+    tray = SimpleNamespace(
+        _notify_action=action,
+        port=5600,
+        manager=MagicMock(foreign_server_port=None),
+        _parent=None,
+        _notify_generation=0,
+        _refresh_notify_action=MagicMock(),
+    )
+    action.triggered.connect(lambda: TrayIcon._on_notify_toggled(tray))
+    with (
+        patch("aw_qt.trayicon.write_notify_enabled", return_value=False),
+        patch("aw_qt.trayicon.QMessageBox") as box_cls,
+        patch("aw_qt.trayicon.logger") as log,
+    ):
+        action.trigger()
+    shown = box_cls.return_value.setText.call_args.args[0]
+    logged = log.error.call_args.args[0]
+    # The wording the old code used, which blamed a server that may only be starting.
+    for text in (shown, logged):
+        assert "Is aw-server running?" not in text
+        assert "is the server running?" not in text
+    assert "did not accept the change" in shown
     assert app is not None
 
 
