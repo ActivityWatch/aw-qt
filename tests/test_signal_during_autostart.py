@@ -58,7 +58,7 @@ CHILD = textwrap.dedent(
     with patch.object(Manager, "discover_modules", discover), patch.object(
         Manager, "autostart", slow_autostart
     ), patch.object(aw_main, "AwQtSettings", lambda **kw: settings), patch.object(
-        aw_main, "_acquire_single_instance_lock", lambda profile: None
+        aw_main, "_acquire_single_instance_lock", lambda *a, **kw: None
     ), patch.object(aw_main, "setup_logging", lambda *a, **kw: None):
         aw_main.main.main(["--testing", "--no-gui"], standalone_mode=False)
     """
@@ -110,7 +110,7 @@ CHILD_IN_LAUNCH = textwrap.dedent(
     with patch.object(Manager, "discover_modules", discover), patch.object(
         subprocess, "Popen", SignallingPopen
     ), patch.object(aw_main, "AwQtSettings", lambda **kw: settings), patch.object(
-        aw_main, "_acquire_single_instance_lock", lambda profile: None
+        aw_main, "_acquire_single_instance_lock", lambda *a, **kw: None
     ), patch.object(aw_main, "setup_logging", lambda *a, **kw: None):
         aw_main.main.main(argv, standalone_mode=False)
     """

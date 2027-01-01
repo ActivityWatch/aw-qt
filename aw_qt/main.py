@@ -22,8 +22,10 @@ from .config import (
     SERVER_MODULES,
     _read_server_port,
     bypass_proxy_for_local_server,
+    is_first_start,
 )
 from .output import ensure_output_streams
+from .second_start import request_dashboard, take_request
 from .profile import (
     DEFAULT_PROFILE,
     export_profile,
@@ -187,12 +189,15 @@ def other_server_data_notice(
     )
 
 
-def _acquire_single_instance_lock(profile: str) -> QLockFile:
+def _acquire_single_instance_lock(
+    profile: str, open_dashboard: bool = False
+) -> QLockFile:
     """Ensure only one instance of aw-qt runs at a time.
 
     Uses QLockFile for cross-platform single-instance enforcement.
     The returned lock must be kept alive for the duration of the process.
-    Exits with code 1 if another instance is already running.
+    Exits with code 1 if another instance is already running, and with
+    ``open_dashboard`` has that one open the dashboard.
     """
     data_dir = aw_core.dirs.get_data_dir("aw-qt")
     lock_path = os.path.join(data_dir, f"aw-qt{profile_suffix(profile)}.lock")
@@ -204,12 +209,16 @@ def _acquire_single_instance_lock(profile: str) -> QLockFile:
         if lock.error() == QLockFile.LockError.LockFailedError:
             _ok, pid, _hostname, _appname = lock.getLockInfo()
             msg = f"Another instance of aw-qt is already running (PID {pid}). Exiting."
+            if open_dashboard:
+                request_dashboard(profile)
         else:
             msg = f"Failed to acquire instance lock ({lock.error()}). Exiting."
         logger.warning(msg)
         print(msg)
         sys.exit(1)
 
+    # A request from before this start is outdated. Later ones are for this process.
+    take_request(profile)
     return lock
 
 
@@ -277,7 +286,9 @@ def main(
         subprocess.call("syslog -s 'aw-qt successfully started logging'", shell=True)
 
     # Prevent multiple instances from running simultaneously
-    _lock = _acquire_single_instance_lock(profile)  # noqa: F841 (must stay alive)
+    _lock = _acquire_single_instance_lock(  # noqa: F841 (must stay alive)
+        profile, open_dashboard=not no_gui and not interactive_cli
+    )
 
     # Create a process group, become its leader
     # TODO: This shouldn't go here
@@ -290,6 +301,7 @@ def main(
         except PermissionError:
             pass
 
+    first_start = is_first_start(profile)  # before the settings are created
     config = AwQtSettings(profile=profile)
     # With --autostart-modules this run isn't using the configured list, so
     # tray toggles only change what is running and don't touch the config.
@@ -342,6 +354,7 @@ def main(
             profile=profile,
             persist_toggles=not autostart_overridden,
             startup_notice=startup_notice,
+            first_start=first_start and not testing,
         )
     elif interactive_cli:
         # just an experiment, don't really see the use right now
