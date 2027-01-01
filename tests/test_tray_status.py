@@ -384,15 +384,57 @@ def test_failed_auto_restart_keeps_status_check_scheduled():
         check_status()
 
         single_shot.assert_called_once_with(5000, check_status)
-        # stop() cleared `started`, so no later poll sees this module: the
-        # failed relaunch must be reported now and still use up an attempt.
+        # The failed relaunch uses up an attempt; the next polls use the others
+        # before the dialog, although stop() cleared `started`.
         assert module.started is False
+        assert tray._recent_restart_count(module) == 1
+        check_status()
+        box.return_value.show.assert_not_called()
+        check_status()
         box.return_value.show.assert_called_once_with()
         assert "Exec format error" in box.return_value.setInformativeText.call_args.args[0]
         box.return_value.setAttribute.assert_called_once_with(
             QtCore.Qt.WidgetAttribute.WA_DeleteOnClose
         )
-        assert tray._recent_restart_count(module) == 1
+        assert module.start.call_count == TrayIcon.MAX_AUTO_RESTARTS
+        check_status()  # given up: left alone until the next try is due
+        assert module.start.call_count == TrayIcon.MAX_AUTO_RESTARTS
+
+
+@pytest.mark.parametrize("choice", [None, "start and stop", "stop", "other copy"])
+def test_failed_auto_restart_is_tried_again_at_the_next_check(choice):
+    # E.g. an upgrade was replacing the program when the module crashed.
+    module, _ = make_module("aw-watcher-afk", 1)
+    manager = make_manager(module)
+    tray = make_tray(module, manager)
+
+    with ExitStack() as stack:
+        single_shot = enter_tray_patches(stack, module)
+        launch = module.start.side_effect
+        module.start.side_effect = FileNotFoundError("being replaced")
+        box = stack.enter_context(patch("aw_qt.trayicon.QMessageBox"))
+        TrayIcon._build_rootmenu(tray)
+        check_status = scheduled_status_callback(single_shot)
+        check_status()
+        assert not module.started
+        module.start.side_effect = launch
+
+        if choice == "start and stop":
+            assert manager.toggle(module) is True
+            process = module._process
+            process.terminate.side_effect = lambda: setattr(process, "returncode", 0)
+            assert manager.toggle(module) is False
+        elif choice == "stop":
+            manager.stop(module.name)
+        elif choice == "other copy":
+            other, _ = make_module(module.name, None)
+            manager.modules.append(other)
+        module.start.reset_mock()
+        check_status()
+
+        assert module.started is (choice is None)
+        assert module.start.call_count == (1 if choice is None else 0)
+        box.return_value.show.assert_not_called()
 
 
 @pytest.mark.parametrize("failure", ["restart", "log", "decode", "dialog"])
@@ -401,12 +443,9 @@ def test_failed_module_does_not_block_later_crash_recovery(failure):
     second, _ = make_module("aw-watcher-window", 1)
     manager = make_manager(first)
     manager.modules.append(second)
-    timestamps = (
-        {first: [time.monotonic()] * TrayIcon.MAX_AUTO_RESTARTS}
-        if failure != "restart"
-        else {}
-    )
-    tray = make_tray(first, manager, timestamps=timestamps)
+    # "restart" fails at the last attempt, the others have none left.
+    attempts = TrayIcon.MAX_AUTO_RESTARTS - (failure == "restart")
+    tray = make_tray(first, manager, timestamps={first: [time.monotonic()] * attempts})
 
     with ExitStack() as stack:
         single_shot = enter_tray_patches(stack, first)
@@ -449,7 +488,7 @@ def test_manual_restart_of_unlaunchable_module_reports_instead_of_raising():
     # still cannot launch, the error must be shown, not escape and abort aw-qt.
     module, _ = make_module("aw-watcher-afk", 1)
     manager = make_manager(module)
-    tray = make_tray(module, manager)
+    tray = make_tray(module, manager, timestamps={module: [time.monotonic()] * (TrayIcon.MAX_AUTO_RESTARTS - 1)})
 
     with ExitStack() as stack:
         single_shot = enter_tray_patches(stack, module)
@@ -473,6 +512,7 @@ def test_manual_restart_of_unlaunchable_module_reports_instead_of_raising():
         )
         assert "Exec format error" in warning.setText.call_args.args[0]
         assert module.started is False
+        assert module in manager._given_up  # still tried again later
 
 
 @pytest.mark.parametrize("first_exit", [0, 1])
@@ -541,7 +581,7 @@ def test_menu_refresh_isolates_status_errors_and_keeps_polling():
 def test_stale_restart_dialog_does_not_launch_another_copy(alive):
     module, _ = make_module("aw-watcher-afk", 1)
     manager = make_manager(module)
-    tray = make_tray(module, manager)
+    tray = make_tray(module, manager, timestamps={module: [time.monotonic()] * (TrayIcon.MAX_AUTO_RESTARTS - 1)})
     with ExitStack() as stack:
         single_shot = enter_tray_patches(stack, module)
         module.start.side_effect = OSError("missing executable")
@@ -554,7 +594,7 @@ def test_stale_restart_dialog_does_not_launch_another_copy(alive):
         module.start.reset_mock(side_effect=True)
         message_box.reset_mock()
         attempts = tray._recent_restart_count(module)
-        assert attempts == 1
+        assert attempts == TrayIcon.MAX_AUTO_RESTARTS
         # The watcher was started from Modules, or its current status cannot
         # be determined. Neither permits replacing its only process handle.
         stack.enter_context(
@@ -639,6 +679,175 @@ def test_notify_toggle_is_refused_while_server_refused(monkeypatch):
     assert app is not None
 
 
+@pytest.fixture
+def given_up():
+    """A module that has just used up its restarts, the dialog about it, and a clock."""
+    module, _ = make_module("aw-watcher-window", 1)
+    manager = make_manager(module)
+    clock = SimpleNamespace(now=10_000.0)
+    tray = make_tray(
+        module, manager, {module: [clock.now] * TrayIcon.MAX_AUTO_RESTARTS}
+    )
+    with ExitStack() as stack:
+        single_shot = enter_tray_patches(stack, module)
+        stack.enter_context(patch.object(module, "read_log", return_value="log"))
+        box = stack.enter_context(patch("aw_qt.trayicon.QMessageBox"))
+        buttons = {}
+
+        def make_button(text, _box):
+            button = MagicMock()
+            button.clicked.connect.side_effect = lambda f: buttons.update({text: f})
+            return button
+
+        stack.enter_context(patch("aw_qt.trayicon.QPushButton", make_button))
+        for name in ("aw_qt.manager.monotonic", "aw_qt.trayicon.time.monotonic"):
+            stack.enter_context(patch(name, side_effect=lambda: clock.now))
+        TrayIcon._build_rootmenu(tray)
+        check = scheduled_status_callback(single_shot)
+
+        def poll(after=0.0):
+            clock.now += after
+            check()
+
+        def crash(returncode=1):
+            module._process.returncode = returncode
+
+        poll()
+        assert not module.started and box.return_value.show.call_count == 1
+        yield SimpleNamespace(
+            module=module, manager=manager, tray=tray, box=box, buttons=buttons,
+            poll=poll, crash=crash,
+        )
+
+
+def test_given_up_module_is_tried_again_without_more_messages(given_up):
+    g = given_up
+    assert "every 10 minutes" in g.box.return_value.setInformativeText.call_args.args[0]
+    g.poll(after=599)
+    assert not g.module.started
+    for tries in range(1, 4):
+        g.poll(after=601)
+        assert g.module.start.call_count == tries and g.module.started
+        g.crash()
+        g.poll(after=5)
+        assert not g.module.started
+    assert g.box.return_value.show.call_count == 1
+    g.tray.showMessage.assert_not_called()
+
+
+def test_failed_module_dialog_closes_with_esc(given_up):
+    box = given_up.box.return_value
+    box.button.assert_called_once_with(given_up.box.StandardButton.Close)
+    box.setEscapeButton.assert_called_once_with(box.button.return_value)
+
+
+def test_crash_after_a_recovery_is_handled_at_once(given_up):
+    g = given_up
+    g.poll(after=601)
+    g.crash()
+    g.poll(after=201)  # longer than a module that crashes 4 times in 10 minutes runs
+    assert g.module.started and g.module.start.call_count == 2
+    g.tray.showMessage.assert_called_once()
+
+
+@pytest.mark.parametrize("started_by", ["a new try", "the user"])
+def test_leave_it_off_in_an_old_dialog_spares_a_module_that_runs_again(
+    given_up, started_by
+):
+    g = given_up
+    if started_by == "the user":
+        g.manager.toggle(g.module)
+    else:
+        g.poll(after=601)
+        g.poll(after=201)
+    g.module._process.terminate.side_effect = g.crash
+    g.buttons["Leave it off"]()
+    assert g.module.started
+    g.module._process.terminate.assert_not_called()
+    assert "is running again" in g.tray.showMessage.call_args.args[1]
+
+
+@pytest.mark.parametrize(
+    "choice",
+    [
+        "menu",
+        "dialog",
+        "leave off",
+        "leave off, running again",
+        "stop",
+        "clean exit",
+        "other copy",
+        "shutdown",
+    ],
+)
+def test_given_up_module_is_left_alone_after(given_up, choice):
+    g = given_up
+    if choice == "menu":  # started and stopped again by the user
+        assert g.manager.toggle(g.module) is True
+        g.module._process.terminate.side_effect = g.crash
+        assert g.manager.toggle(g.module) is False
+    elif choice == "dialog":
+        g.buttons["Restart"]()
+        g.module._process.terminate.side_effect = g.crash
+        g.module.stop()
+    elif choice == "leave off":
+        g.buttons["Leave it off"]()
+    elif choice == "leave off, running again":
+        g.poll(after=601)
+        g.module._process.terminate.side_effect = g.crash
+        g.buttons["Leave it off"]()
+        assert not g.module.started
+    elif choice == "stop":
+        g.manager.stop(g.module.name)
+    elif choice == "clean exit":
+        g.poll(after=601)
+        g.crash(returncode=0)
+        g.poll(after=5)
+    elif choice == "other copy":
+        other, _ = make_module(g.module.name, None)
+        g.manager.modules.append(other)
+    else:
+        g.manager.stop_all()
+    g.module.start.reset_mock()
+    g.poll(after=601)
+    g.poll(after=601)
+    g.module.start.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["aw-server", "aw-server-rust"])
+def test_given_up_server_stays_off(name):
+    # Another server may have taken over by then.
+    module, _ = make_module(name, 1)
+    manager = make_manager(module)
+    manager.give_up(module)
+    assert not module.started
+    with patch("aw_qt.manager.monotonic", return_value=time.monotonic() + 10_000):
+        with patch.object(manager, "restart") as restart:
+            manager.retry_given_up()
+    restart.assert_not_called()
+
+
+def test_forgetting_a_module_while_another_is_given_up():
+    # The autostart threads forget while the tray's check may give a module up.
+    notify, _ = make_module("aw-notify", 1)
+    watcher, _ = make_module("aw-watcher-window", 1)
+    other, _ = make_module("aw-watcher-afk", 1)
+    manager = make_manager(notify)
+
+    class Name(str):
+        def __eq__(self, name):  # the other thread's turn, in mid-search
+            manager.give_up(other)
+            return str(self) == name
+
+        __hash__ = str.__hash__
+
+    manager.give_up(watcher)
+    manager.give_up(notify)
+    watcher.name = Name(watcher.name)
+    manager.forget_given_up("aw-notify")
+    assert set(manager._given_up) == {watcher, other}
+
+
 def test_server_whose_port_check_fails_is_reported_once():
     """A check that keeps raising must not hide the crash and fill the log."""
     server, _ = make_module("aw-server", 1)
@@ -669,8 +878,10 @@ def test_server_whose_port_check_fails_is_reported_once():
         assert "bad config" in box.return_value.setInformativeText.call_args.args[0]
         assert server.started is False
         watcher.start.assert_called_once_with(True, launch_guard=ANY)
-        # One for the port check, one for the restart, none for the later polls.
-        assert log.call_count == 2
+        # Two for each attempt (port check and restart), none for the later polls.
+        assert log.call_count == 2 * TrayIcon.MAX_AUTO_RESTARTS
+        check_status()
+        assert log.call_count == 2 * TrayIcon.MAX_AUTO_RESTARTS
 
 
 def test_menu_is_built_when_a_module_status_cannot_be_read():

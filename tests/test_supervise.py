@@ -60,6 +60,15 @@ def test_module_that_keeps_crashing_is_given_up_and_named(run_supervised, caplog
     assert "aw-fake-watcher keeps crashing" in caplog.text
 
 
+def test_given_up_module_is_tried_again_and_stays(run_supervised, tmp_path, monkeypatch):
+    # What made it crash has passed by the time of the second new try
+    monkeypatch.setattr("aw_qt.manager.RESTART_WINDOW", 1.5)
+    count = tmp_path / "count"
+    body = f"echo x >> {count}\n[ $(wc -l < {count}) -ge 6 ] || exit 1\nexec sleep 60"
+    module, starts = run_supervised(body, lambda m, n: n == 6 and m.is_alive())
+    assert starts == 6 and module.is_alive()
+
+
 @pytest.mark.parametrize("failures", [1, 99])
 def test_failed_relaunch_uses_the_same_attempts(
     run_supervised, tmp_path, monkeypatch, caplog, failures

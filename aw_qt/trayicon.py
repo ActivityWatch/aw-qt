@@ -41,8 +41,10 @@ from .config import (
 )
 from .manager import (
     AWATCHER_MODULE,
+    MAX_RESTARTS,
     NOTIFY_MODULE,
     NOTIFY_SETTINGS_KEY,
+    RESTART_WINDOW,
     SUPPORTER_SETTINGS_KEY,
     Manager,
     Module,
@@ -305,8 +307,8 @@ def _show_warning(parent: Optional[QWidget], text: str) -> None:
 
 
 class TrayIcon(QSystemTrayIcon):
-    MAX_AUTO_RESTARTS = 3
-    RESTART_WINDOW_SECONDS = 600  # 10 minutes
+    MAX_AUTO_RESTARTS = MAX_RESTARTS
+    RESTART_WINDOW_SECONDS = int(RESTART_WINDOW)
 
     # (probe sequence number, enabled), emitted from the autostart probe thread
     _autostart_probed = QtCore.pyqtSignal(int, bool)
@@ -762,14 +764,26 @@ class TrayIcon(QSystemTrayIcon):
                 return
             # Only a real restart earns a new set of automatic attempts.
             self._restart_timestamps.pop(module, None)
+            self.manager.forget_given_up(module.name)
             try:
                 self.manager.restart(module)
             except Exception as exc:
                 # Still unlaunchable: an exception escaping this Qt slot
                 # would abort the tray. Say why instead.
                 logger.exception(f"Failed to restart module {module.name}")
+                self.manager.give_up(module)
                 _show_warning(
                     self._parent, f"Could not start module {module.name}: {exc}"
+                )
+
+        def leave_off(module: Module) -> None:
+            if not self.manager.leave_off(module):
+                self.showMessage(
+                    "ActivityWatch",
+                    f"Module {module.name} is running again, so it was not stopped."
+                    " You can stop it in the Modules menu.",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    5000,
                 )
 
         def show_module_failed_dialog(
@@ -789,14 +803,26 @@ class TrayIcon(QSystemTrayIcon):
                     else ""
                 )
             )
+            info = []
             if launch_error is not None:
-                box.setInformativeText(f"Could not restart module: {launch_error}")
+                info.append(f"Could not restart module: {launch_error}")
+            if module.name not in SERVER_MODULES:
+                info.append(
+                    "ActivityWatch will try to start it again every "
+                    f"{RESTART_WINDOW / 60:g} minutes."
+                )
+                off_button = QPushButton("Leave it off", box)
+                off_button.clicked.connect(lambda: leave_off(module))
+                box.addButton(off_button, QMessageBox.ButtonRole.RejectRole)
+            box.setInformativeText("\n\n".join(info))
             box.setDetailedText(read_module_log(module))
 
             restart_button = QPushButton("Restart", box)
             restart_button.clicked.connect(lambda: restart_manually(module))
             box.addButton(restart_button, QMessageBox.ButtonRole.AcceptRole)
-            box.setStandardButtons(QMessageBox.StandardButton.Cancel)
+            box.setStandardButtons(QMessageBox.StandardButton.Close)
+            # With two buttons that reject, Qt picks none for Esc and the window's X.
+            box.setEscapeButton(box.button(QMessageBox.StandardButton.Close))
 
             box.show()
 
@@ -830,6 +856,7 @@ class TrayIcon(QSystemTrayIcon):
         QtCore.QTimer.singleShot(2000, rebuild_modules_menu)
 
         def handle_unexpected_stops() -> None:
+            self.manager.retry_given_up()
             unexpected_exits = self.manager.get_unexpected_stops()
             for module in unexpected_exits:
                 try:
@@ -853,6 +880,8 @@ class TrayIcon(QSystemTrayIcon):
             return None if err is None else (*address, err)
 
         def handle_unexpected_stop(module: Module) -> None:
+            if self.manager.failed_again(module):
+                return
             if module.exited_cleanly():
                 # A clean exit (code 0) is intentional, not a crash — e.g.
                 # aw-notify exits 0 while notifications are disabled by its
@@ -903,13 +932,14 @@ class TrayIcon(QSystemTrayIcon):
                             self._show_refusal()
                         return
                 except Exception as exc:
-                    # restart() already cleared `started`, so later polls will
-                    # not see this module again. Report it now, don't drop it.
                     logger.exception(
-                        f"Failed to auto-restart module {module.name}; it will "
-                        "not be retried automatically (use Restart or the "
-                        "Modules menu)"
+                        f"Failed to auto-restart module {module.name}; trying it "
+                        "again later (or use Restart or the Modules menu)"
                     )
+                    if recent + 1 < self.MAX_AUTO_RESTARTS:
+                        self.manager.retry_failed_restart(module)
+                        return
+                    self.manager.give_up(module)
                     show_module_failed_dialog(module, launch_error=exc)
                     return
                 self.showMessage(
@@ -927,7 +957,7 @@ class TrayIcon(QSystemTrayIcon):
                     show_module_failed_dialog(module)
                 finally:
                     # Clear this crash even if the dialog cannot be shown.
-                    module.stop()
+                    self.manager.give_up(module)
 
         def check_module_status() -> None:
             try:

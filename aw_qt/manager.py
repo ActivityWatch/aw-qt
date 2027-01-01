@@ -78,6 +78,12 @@ SERVER_DEPENDENT_MODULES = {"aw-sync"}
 # kills it. Long enough for a server to finish writing to its database.
 MODULE_STOP_TIMEOUT = 10.0
 
+# A module that keeps crashing is given up: at most MAX_RESTARTS restarts within
+# RESTART_WINDOW seconds. It is tried again once per window, because nothing is
+# recorded until it runs, and what crashed it may be gone by then.
+MAX_RESTARTS = 3
+RESTART_WINDOW = 600.0
+
 
 def _select_wayland_watcher(available_names: Set[str]) -> Optional[str]:
     """Return the first available Wayland watcher implementation, if any."""
@@ -1029,6 +1035,10 @@ class Manager:
         # releasing _notify_lock.
         self._starting: Dict[str, Tuple[Module, object]] = {}
         self._status_errors: Set[Module] = set()
+        # Given up modules, and when they were given up or last tried again
+        self._given_up: Dict[Module, float] = {}
+        # Modules whose restart raised, to be tried again at the next check
+        self._failed_restarts: Set[Module] = set()
         # The server whose settings the user would want to see: the last one that
         # started, even after it is stopped, or that was refused, since the
         # refusal message asks for another port. Until then, the first one tried.
@@ -1097,9 +1107,12 @@ class Manager:
         return alive
 
     def get_unexpected_stops(self) -> List[Module]:
+        """Modules that crashed, or whose restart after a crash failed."""
+        running = {module.name for module in self.modules if module.started}
         return [
             module for module in self.modules
-            if module.started and self.get_module_status(module) is False
+            if (module.started and self.get_module_status(module) is False)
+            or (module in self._failed_restarts and module.name not in running)
         ]
 
     def resolve(self, module_name: str) -> Optional[Module]:
@@ -1156,6 +1169,7 @@ class Manager:
         a signal-driven ``stop_all()``.
         """
         self._pending_autostart.pop(module_name, None)
+        self.forget_given_up(module_name)
         if self._shutting_down:
             return None
         module = self.resolve(module_name)
@@ -1269,44 +1283,127 @@ class Manager:
         self._spawn_claimed((module, request))
         return module.started
 
+    def give_up(self, module: Module) -> None:
+        """Leave a module that keeps crashing off until retry_given_up() is due.
+
+        A server stays off: by then another one may run, or hold its port, and
+        the watchers keep their events until there is a server again.
+        """
+        module.clear_exited_process()
+        if module.name not in SERVER_MODULES:
+            self._given_up[module] = monotonic()
+
+    def retry_failed_restart(self, module: Module) -> None:
+        """Report a module whose restart raised as stopped at the next check too.
+
+        It is no longer marked started, so it would not be found otherwise.
+        """
+        self._failed_restarts.add(module)
+
+    def failed_again(self, module: Module) -> bool:
+        """Whether a stopped module was given up and crashed soon after a new try.
+
+        It then waits for the next try. The user has been told about it already.
+        One that ran longer than crashing modules do has recovered: this is a new
+        crash, to be handled like any other.
+        """
+        self._failed_restarts.discard(module)  # it is being handled now
+        tried = self._given_up.pop(module, None)
+        if (
+            tried is None
+            or module.exited_cleanly()
+            or monotonic() - tried > RESTART_WINDOW / MAX_RESTARTS
+        ):
+            return False
+        logger.warning(f"Module {module.name} crashed again, trying it again later")
+        self.give_up(module)
+        return True
+
+    def forget_given_up(self, module_name: str) -> None:
+        """The user started or stopped the module: their choice counts from now on."""
+        # Copied first: another thread may give a module up at the same time.
+        for module in list(self._given_up):
+            if module.name == module_name:
+                self._given_up.pop(module, None)
+        for module in list(self._failed_restarts):
+            if module.name == module_name:
+                self._failed_restarts.discard(module)
+
+    def leave_off(self, module: Module) -> bool:
+        """Stop trying a given-up module. False if it is running for good again.
+
+        The user may decide long after the module was given up. One that has
+        recovered since, or that they started themselves, keeps running.
+        """
+        with self._notify_lock:
+            tried = self._given_up.get(module)
+            just_tried = (
+                tried is not None
+                and monotonic() - tried <= RESTART_WINDOW / MAX_RESTARTS
+            )
+            if not just_tried and self.get_module_status(module):
+                return False
+            self._starting.pop(module.name, None)
+            self.forget_given_up(module.name)
+            if module.started:
+                module.stop()
+            return True
+
+    def retry_given_up(self) -> None:
+        """Start modules again that were given up a while ago."""
+        for module, tried in list(self._given_up.items()):
+            if monotonic() - tried < RESTART_WINDOW or any(
+                m.started for m in self.modules if m.name == module.name
+            ):
+                continue
+            self._given_up[module] = monotonic()
+            logger.info(f"Trying module {module.name} again, which kept crashing")
+            try:
+                self.restart(module)
+            except Exception:
+                logger.exception(f"Failed to restart module {module.name}")
+
     def supervise(self, interval: float = 5.0) -> None:
         """Restart crashed modules until shutdown, for running without a tray.
 
         Same policy as the tray's check: up to 3 restarts per module in 10
-        minutes, and a clean exit (code 0) is left alone.
+        minutes, then one try every 10 minutes (not for a server). A clean exit
+        (code 0) is left alone.
         """
         restarts: Dict[Module, List[float]] = {}
-        # Launches that raised: no longer marked started, so not found as stopped
-        failed: List[Module] = []
         # A signal handler may run stop_all() during a restart below and return
         # here, so shutdown has to end the loop too.
         while not self._shutting_down:
             sleep(interval)
-            stopped, failed = self.get_unexpected_stops() + failed, []
-            for module in stopped:
+            self.retry_given_up()
+            for module in self.get_unexpected_stops():
+                if self.failed_again(module):
+                    continue
                 if module.exited_cleanly():
                     logger.info(f"Module {module.name} exited cleanly, not restarting")
                     module.clear_exited_process()
                     restarts.pop(module, None)
                     continue
                 now = monotonic()
-                recent = [t for t in restarts.get(module, []) if t > now - 600]
-                if len(recent) >= 3:
+                recent = [
+                    t for t in restarts.get(module, []) if t > now - RESTART_WINDOW
+                ]
+                if len(recent) >= MAX_RESTARTS:
                     logger.error(
-                        f"Module {module.name} keeps crashing, not restarting it again"
+                        f"Module {module.name} keeps crashing, not restarting it now"
                     )
-                    module.clear_exited_process()
+                    self.give_up(module)
                     continue
                 restarts[module] = recent + [now]
                 logger.warning(
                     f"Module {module.name} crashed, restarting it "
-                    f"(attempt {len(recent) + 1}/3)"
+                    f"(attempt {len(recent) + 1}/{MAX_RESTARTS})"
                 )
                 try:
                     self.restart(module)
                 except Exception:
                     logger.exception(f"Failed to restart module {module.name}")
-                    failed.append(module)
+                    self.retry_failed_restart(module)
 
     def toggle(self, module: Module) -> Optional[bool]:
         """Apply a tray choice to the selected copy, cancelling deferred startup.
@@ -1316,6 +1413,7 @@ class Manager:
         """
         with self._notify_lock:
             self._pending_autostart.pop(module.name, None)
+            self.forget_given_up(module.name)
             if self._shutting_down:
                 return module.started
             if module.is_alive():
@@ -1467,6 +1565,7 @@ class Manager:
         with self._notify_lock:
             self._pending_autostart.pop(module_name, None)
             self._starting.pop(module_name, None)
+            self.forget_given_up(module_name)
             for m in self.modules:
                 if m.name == module_name:
                     m.stop()
@@ -1506,6 +1605,7 @@ class Manager:
         with self._notify_lock:
             self._starting.pop(NOTIFY_MODULE, None)
             self._pending_autostart.pop(NOTIFY_MODULE, None)
+            self.forget_given_up(NOTIFY_MODULE)
             for m in self.modules:
                 if m.name == NOTIFY_MODULE and m.started:
                     m.stop()
