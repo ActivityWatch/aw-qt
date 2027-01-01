@@ -1,0 +1,41 @@
+"""After a build from source on Windows the modules are .cmd files, as `poetry install` makes them."""
+import sys
+from time import monotonic, sleep
+
+import pytest
+
+from aw_qt.manager import Module
+
+pytestmark = pytest.mark.skipif(sys.platform != "win32", reason=".cmd files are for Windows")
+
+
+def _wait(condition, seconds=15.0):
+    end = monotonic() + seconds
+    while not condition() and monotonic() < end:
+        sleep(0.1)
+    return condition()
+
+
+def test_stop_ends_the_program_behind_the_cmd_file(tmp_path):
+    ticks = tmp_path / "ticks"
+    program = tmp_path / "program.py"
+    # Ends by itself after 30 s, so a failing test leaves nothing running.
+    program.write_text(
+        "import time\n"
+        "for _ in range(300):\n"
+        f"    open({str(ticks)!r}, 'a').write('.')\n"
+        "    time.sleep(0.1)\n"
+    )
+    launcher = tmp_path / "aw-watcher-example.cmd"
+    launcher.write_text(f'@echo off\n"{sys.executable}" "{program}" %*\n')
+
+    module = Module("aw-watcher-example", launcher, "system")
+    module.start(testing=True)
+    assert _wait(ticks.exists), "the program behind the .cmd file did not start"
+
+    module.stop()
+    sleep(0.5)
+    size = ticks.stat().st_size
+    sleep(1)
+    assert ticks.stat().st_size == size, "the program is still running after stop()"
+    assert not module.is_alive()

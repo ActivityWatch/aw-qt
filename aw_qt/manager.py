@@ -896,7 +896,7 @@ class Module:
                 logger.error("No reference to process object")
             logger.debug(f"Stopping module {self.name}")
             if self._process:
-                self._process.terminate()
+                self._terminate(self._process)
             logger.debug(f"Waiting for module {self.name} to shut down")
             if self._process:
                 try:
@@ -914,6 +914,19 @@ class Module:
         self._last_process = self._process
         self._process = None
         self.started = False
+
+    def _terminate(self, process: "subprocess.Popen[str]") -> None:
+        if sys.platform == "win32" and self.path.suffix.lower() in (".bat", ".cmd"):
+            # `poetry install` makes .cmd files, so after a build from source
+            # `process` is a cmd.exe and the module is its child. terminate()
+            # would end only the cmd.exe. If taskkill fails, stop() still does that.
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                capture_output=True,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        else:
+            process.terminate()
 
     def toggle(self, testing: bool) -> bool:
         """Start the module if it isn't running, else stop it.
