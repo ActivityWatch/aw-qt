@@ -5,7 +5,7 @@ from time import monotonic, sleep
 
 import pytest
 
-from aw_qt.manager import Module
+from aw_qt.manager import MODULE_STOP_TIMEOUT, Module
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason=".cmd files are for Windows")
 
@@ -47,7 +47,14 @@ def test_stop_ends_the_program_behind_the_cmd_file(tmp_path):
     assert not module.is_alive()
 
 
-@pytest.mark.parametrize("error", [OSError("no taskkill"), subprocess.TimeoutExpired("taskkill", 10)])
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError("no taskkill"),
+        subprocess.TimeoutExpired("taskkill", 10),
+        subprocess.CalledProcessError(1, "taskkill"),
+    ],
+)
 def test_stop_goes_on_when_taskkill_fails(tmp_path, monkeypatch, error):
     module, _ = _start(tmp_path)
 
@@ -55,5 +62,8 @@ def test_stop_goes_on_when_taskkill_fails(tmp_path, monkeypatch, error):
         raise error
 
     monkeypatch.setattr(subprocess, "run", fail)
+    start = monotonic()
     module.stop()
+    # Without terminate(), stop() kills the cmd.exe only after the full timeout.
+    assert monotonic() - start < MODULE_STOP_TIMEOUT / 2
     assert not module.is_alive()

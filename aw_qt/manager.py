@@ -926,8 +926,9 @@ class Module:
                     capture_output=True,
                     creationflags=subprocess.CREATE_NO_WINDOW,
                     timeout=MODULE_STOP_TIMEOUT,
+                    check=True,
                 )
-            except (OSError, subprocess.TimeoutExpired) as e:
+            except (OSError, subprocess.SubprocessError) as e:
                 logger.warning(f"taskkill failed for module {self.name}: {e}")
                 process.terminate()
         else:
