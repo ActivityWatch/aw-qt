@@ -183,7 +183,9 @@ def test_config_folder_after_an_unsuccessful_start(
 
     with patch.object(
         Module, "_probe_external_server", return_value=failure == "external-refusal"
-    ), patch.object(Module, "_refusal_reason", return_value="different datastore"), patch(
+    ), patch.object(
+        Module, "_inspect_external_server", return_value=("different datastore", None)
+    ), patch(
         "subprocess.Popen", side_effect=OSError("executable missing")
     ):
         rust._external_server_port = 5600
@@ -233,3 +235,317 @@ def test_cancelled_start_keeps_the_last_servers_config_folder(
     assert not rust.started
     assert manager.server_name == python.name
     assert shown_folder(manager) == local_appdata / "activitywatch/activitywatch"
+
+
+@pytest.fixture
+def fake_info_server():
+    """Start a real local HTTP server serving /api/0/info."""
+    import json
+    import threading
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    # Pre-initialize urllib's default opener on the real host OS before
+    # local_appdata patches sys.platform = "win32" on Linux.
+    if urllib.request._opener is None:
+        urllib.request.install_opener(urllib.request.build_opener())
+
+    servers = []
+
+    def _start(payload: dict):
+        body = json.dumps(payload).encode()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/api/0/info":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        servers.append(server)
+        return server
+
+    yield _start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def _write_device_id(root: Path, server: str, device_id: str) -> None:
+    folder = root / server
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "device_id").write_text(device_id)
+
+
+@pytest.mark.parametrize(
+    "configured, datastore_owners, payload, expected_impl, expected_folder",
+    [
+        (
+            "aw-server",
+            ["aw-server-rust"],
+            {"device_id": "rust-dev-1", "hostname": "my-host"},
+            "aw-server-rust",
+            "activitywatch",
+        ),
+        (
+            "aw-server-rust",
+            ["aw-server"],
+            {"device_id": "py-dev-1", "hostname": "my-host"},
+            "aw-server",
+            "activitywatch/activitywatch",
+        ),
+        (
+            "aw-server-rust",
+            [],
+            {"device_id": "remote-dev-1", "hostname": "other-host"},
+            None,
+            "activitywatch/activitywatch",
+        ),
+        (
+            "aw-server-rust",
+            ["aw-server", "aw-server-rust"],
+            {"device_id": "shared-dev-1", "hostname": "my-host"},
+            None,
+            "activitywatch/activitywatch",
+        ),
+    ],
+    ids=[
+        "python-configured-rust-listening",
+        "rust-configured-python-listening",
+        "unidentified-no-local-datastore",
+        "unidentified-ambiguous-datastore",
+    ],
+)
+def test_adopted_external_server_follows_listener_implementation(
+    fake_info_server,
+    local_appdata,
+    monkeypatch,
+    configured,
+    datastore_owners,
+    payload,
+    expected_impl,
+    expected_folder,
+):
+    server = fake_info_server(payload)
+    port = server.server_port
+    for owner in datastore_owners:
+        root = (
+            local_appdata / "activitywatch"
+            if owner == "aw-server-rust"
+            else local_appdata / "activitywatch" / "activitywatch"
+        )
+        _write_device_id(root, owner, payload["device_id"])
+
+    with patch.object(Manager, "discover_modules"):
+        mgr = Manager()
+    mgr.modules = [
+        Module(name, Path("/bundled") / name, "bundled")
+        for name in ("aw-server", "aw-server-rust")
+    ]
+    monkeypatch.setattr(Module, "_get_server_port", lambda self, testing: port)
+
+    mgr.autostart([configured])
+    mod = mgr.resolve(configured)
+    assert mod is not None
+    assert mod.started
+    assert mod.adopted_external_server
+    assert mgr.server_name == expected_impl
+    assert shown_folder(mgr) == local_appdata / expected_folder
+
+    # Stopping an adopted server detaches without terminating it and retains choice.
+    assert mgr.toggle(mod) is False
+    assert not mod.started
+    assert mgr.server_name == expected_impl
+    assert shown_folder(mgr) == local_appdata / expected_folder
+
+
+def test_adopted_rust_server_non_windows_keeps_platform_folder(
+    local_appdata, monkeypatch, fake_info_server
+):
+    monkeypatch.setattr(sys, "platform", "linux")
+    payload = {"device_id": "rust-linux-1", "hostname": "my-host"}
+    server = fake_info_server(payload)
+    _write_device_id(
+        local_appdata / "activitywatch" / "activitywatch",
+        "aw-server-rust",
+        payload["device_id"],
+    )
+
+    with patch.object(Manager, "discover_modules"):
+        mgr = Manager()
+    mgr.modules = [
+        Module(name, Path("/bundled") / name, "bundled")
+        for name in ("aw-server", "aw-server-rust")
+    ]
+    monkeypatch.setattr(
+        Module, "_get_server_port", lambda self, testing: server.server_port
+    )
+
+    mgr.autostart(["aw-server"])
+    assert mgr.server_name == "aw-server-rust"
+    assert shown_folder(mgr) == local_appdata / "activitywatch/activitywatch"
+
+
+def _manager_with_both_servers() -> Manager:
+    with patch.object(Manager, "discover_modules"):
+        mgr = Manager()
+    mgr.modules = [
+        Module(name, Path("/bundled") / name, "bundled")
+        for name in ("aw-server", "aw-server-rust")
+    ]
+    return mgr
+
+
+def test_failed_launch_after_an_unidentified_adoption_keeps_the_default_folder(
+    fake_info_server, local_appdata, monkeypatch
+):
+    # An adopted listener nobody can identify has no config folder of its own,
+    # which is not the same as no server having been tried yet.
+    server = fake_info_server({"device_id": "remote-dev-1", "hostname": "other-host"})
+    mgr = _manager_with_both_servers()
+    monkeypatch.setattr(
+        Module, "_get_server_port", lambda self, testing: server.server_port
+    )
+    mgr.autostart(["aw-server"])
+    python = mgr.resolve("aw-server")
+    assert python.started and python.adopted_external_server
+    assert mgr.toggle(python) is False
+    assert shown_folder(mgr) == local_appdata / "activitywatch/activitywatch"
+
+    monkeypatch.setattr("subprocess.STARTUPINFO", MagicMock(), raising=False)
+    monkeypatch.setattr("subprocess.STARTF_USESHOWWINDOW", 1, raising=False)
+    with patch.object(Module, "_probe_external_server", return_value=False), patch(
+        "subprocess.Popen", side_effect=OSError("executable missing")
+    ):
+        with pytest.raises(OSError, match="executable missing"):
+            mgr.start("aw-server-rust")
+
+    assert not mgr.resolve("aw-server-rust").started
+    assert mgr.server_name is None
+    assert shown_folder(mgr) == local_appdata / "activitywatch/activitywatch"
+
+
+def test_adopted_server_that_stops_answering_keeps_its_config_folder(
+    fake_info_server, local_appdata, monkeypatch
+):
+    # The tray polls is_alive() before it decides to restart; in between, the
+    # folder must not flip to the configured server's.
+    payload = {"device_id": "rust-dev-1", "hostname": "my-host"}
+    server = fake_info_server(payload)
+    _write_device_id(local_appdata / "activitywatch", "aw-server-rust", "rust-dev-1")
+    mgr = _manager_with_both_servers()
+    monkeypatch.setattr(
+        Module, "_get_server_port", lambda self, testing: server.server_port
+    )
+    mgr.autostart(["aw-server"])
+    python = mgr.resolve("aw-server")
+    assert shown_folder(mgr) == local_appdata / "activitywatch"
+
+    server.shutdown()
+    server.server_close()
+    python._external_server_probe_cache_at = 0.0
+    assert python.is_alive() is False
+    assert python.started
+
+    assert mgr.server_name == "aw-server-rust"
+    assert shown_folder(mgr) == local_appdata / "activitywatch"
+
+    # Detaching it forgets the adoption; the configured server is shown again.
+    python.stop()
+    assert python.effective_server_name == "aw-server"
+
+
+def test_refused_restart_after_a_lapsed_adoption_shows_the_launchers_folder(
+    fake_info_server, local_appdata, monkeypatch
+):
+    # The refusal message asks for another port in the launcher's own config.
+    server = fake_info_server({"device_id": "py-dev-1", "hostname": "my-host"})
+    _write_device_id(
+        local_appdata / "activitywatch" / "activitywatch", "aw-server", "py-dev-1"
+    )
+    mgr = _manager_with_both_servers()
+    monkeypatch.setattr(
+        Module, "_get_server_port", lambda self, testing: server.server_port
+    )
+    mgr.autostart(["aw-server-rust"])
+    rust = mgr.resolve("aw-server-rust")
+    assert mgr.server_name == "aw-server"
+
+    server.shutdown()
+    server.server_close()
+    rust._external_server_probe_cache_at = 0.0
+    assert rust.is_alive() is False
+
+    with patch.object(Module, "_probe_external_server", return_value=True), patch.object(
+        Module, "_inspect_external_server", return_value=("different datastore", None)
+    ):
+        mgr.start("aw-server-rust")
+
+    assert rust.foreign_server_port is not None
+    assert mgr.server_name == "aw-server-rust"
+    assert shown_folder(mgr) == local_appdata / "activitywatch"
+
+
+def test_overlapping_start_does_not_clobber_adopted_server_impl(
+    local_appdata, monkeypatch
+):
+    """A stale overlapping Module.start() must not wipe the admitted thread's adopted impl."""
+    import threading
+    from contextlib import contextmanager
+
+    mod = Module("aw-server", Path("/fake/aw-server"), "bundled")
+    monkeypatch.setattr(Module, "_probe_external_server", lambda self, testing, timeout=1.0: True)
+    mod._external_server_port = 5600
+
+    stale_in_identity = threading.Event()
+    release_stale = threading.Event()
+    identity_calls = 0
+
+    def fake_listener_identity(port: int):
+        nonlocal identity_calls
+        identity_calls += 1
+        if identity_calls == 2:
+            # Stale worker has entered _refusal_reason / _inspect_external_server.
+            stale_in_identity.set()
+            assert release_stale.wait(timeout=5.0)
+        return ("rust-device-id", "localhost")
+
+    monkeypatch.setattr("aw_qt.manager._listener_identity", fake_listener_identity)
+    monkeypatch.setattr(
+        "aw_qt.manager._own_device_id_owners",
+        lambda testing: {"rust-device-id": {"aw-server-rust"}},
+    )
+
+    @contextmanager
+    def stale_guard():
+        yield False
+
+    stale_thread = threading.Thread(
+        target=mod.start, args=(False, stale_guard), daemon=True
+    )
+
+    @contextmanager
+    def admitted_guard():
+        # Start the stale worker right before the admitted thread commits adoption.
+        stale_thread.start()
+        assert stale_in_identity.wait(timeout=5.0)
+        yield True
+
+    try:
+        mod.start(False, admitted_guard)
+    finally:
+        release_stale.set()
+        stale_thread.join(timeout=5.0)
+
+    assert mod.started is True
+    assert mod.effective_server_name == "aw-server-rust"
