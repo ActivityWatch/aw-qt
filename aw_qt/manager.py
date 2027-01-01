@@ -11,7 +11,7 @@ import io
 import urllib.error
 import urllib.request
 from pathlib import Path
-from glob import glob
+from glob import escape, glob
 from time import monotonic, sleep
 from typing import Optional, List, Hashable, Set, Iterable, Iterator, Dict, Tuple, Callable, ContextManager, Sequence
 from contextlib import contextmanager, nullcontext
@@ -314,7 +314,8 @@ def is_executable(path: str, filename: str) -> bool:
 def _discover_modules_in_directory(path: str) -> List["Module"]:
     """Look for modules in given directory path and recursively in subdirs matching aw-*"""
     modules = []
-    matches = glob(os.path.join(path, "aw-*"))
+    # escape: in a folder like "C:\[tools]\activitywatch" the brackets are part of the name
+    matches = glob(os.path.join(escape(path), "aw-*"))
     for path in matches:
         basename = os.path.basename(path)
         name = _filename_to_name(basename)
