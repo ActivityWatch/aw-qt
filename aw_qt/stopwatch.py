@@ -72,8 +72,8 @@ class StopwatchMenu(QtCore.QObject):
     `server` returns the URL of the API (ending in `/api/0`) and its key, if it
     has one. It is asked before every request, as both can change while the tray
     runs, and on a worker thread, as it may have to wait for the server.
-    `refuse` returns True, after telling the user, when the server on our port
-    is not ours.
+    `foreign` returns True when the server on our port is not ours. `refuse`
+    does, too, and tells the user.
     """
 
     # A function to run on the Qt thread, emitted from the worker thread
@@ -83,6 +83,7 @@ class StopwatchMenu(QtCore.QObject):
         self,
         menu: QMenu,
         server: Callable[[], Tuple[str, Optional[str]]],
+        foreign: Callable[[], bool],
         refuse: Callable[[], bool],
         parent: QtCore.QObject,
         window: Optional[QWidget] = None,
@@ -90,6 +91,7 @@ class StopwatchMenu(QtCore.QObject):
         super().__init__(parent)
         self._menu = menu
         self._server = server
+        self._foreign = foreign
         self._refuse = refuse
         self._window = window
         self._network = QNetworkAccessManager(self)
@@ -142,6 +144,15 @@ class StopwatchMenu(QtCore.QObject):
         done: Callable[[Optional[int], bytes], None],
         timeout_ms: int,
     ) -> None:
+        # Checked before every request: the server can be replaced by another
+        # user's at any time, for example while the dialog is open.
+        if self._foreign():
+            self._unanswered -= 1
+            if body is None:
+                done(404, b"")  # There are no timers of ours
+            else:
+                self._refuse()
+            return
         request = QNetworkRequest(QtCore.QUrl(url))
         request.setHeader(
             QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json"
@@ -159,7 +170,8 @@ class StopwatchMenu(QtCore.QObject):
             reply = self._network.get(request)
         else:
             reply = self._network.post(
-                request, QtCore.QByteArray(json.dumps(body).encode())
+                request,
+                QtCore.QByteArray(json.dumps(body).encode()),  # type: ignore[call-overload]
             )
         if reply is None:
             self._unanswered -= 1
@@ -191,7 +203,11 @@ class StopwatchMenu(QtCore.QObject):
         def done(status: Optional[int], content: bytes) -> None:
             if generation != self._generation or status is None:
                 return  # A newer request is on its way, or the server is too slow
-            timers = _parse_timers(content) if status == 200 else []
+            if status == 404:
+                self._show([])  # No timer was ever started
+                return
+            # After any other error the timers may still run: keep their items
+            timers = _parse_timers(content) if status == 200 else None
             if timers is not None:
                 self._show(timers)
 
@@ -221,10 +237,21 @@ class StopwatchMenu(QtCore.QObject):
             self._stop_actions[id].setText(_stop_text(event))
 
     def _recent_labels(self) -> List[str]:
+        """Earlier labels, newest first, without those that are running now.
+
+        Starting one of these again would count its time twice.
+        """
+        running = {
+            _label(e).strip() for e in self._timers if e["data"].get("running") is True
+        }
         labels = [_label(e) for e in self._timers]
-        return list(dict.fromkeys(label for label in labels if label.strip()))[
-            :MAX_RECENT_LABELS
-        ]
+        return list(
+            dict.fromkeys(
+                label
+                for label in labels
+                if label.strip() and label.strip() not in running
+            )
+        )[:MAX_RECENT_LABELS]
 
     def ask_and_start(self) -> None:
         """Ask for a label, with the last one filled in, and start a timer."""

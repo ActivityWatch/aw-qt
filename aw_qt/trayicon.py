@@ -695,6 +695,7 @@ class TrayIcon(QSystemTrayIcon):
         self._stopwatch = StopwatchMenu(
             menu,
             self._api_server,
+            lambda: self.manager.foreign_server_port is not None,
             self._refuse_foreign_server,
             parent=self,
             window=self._parent,

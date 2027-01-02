@@ -29,7 +29,7 @@ def app():
 @pytest.fixture
 def server():
     """Holds the events of one bucket, None while there is no bucket."""
-    state = {"events": None, "fail": None, "keys": [], "bucket": None}
+    state = {"events": None, "fail": None, "fail_read": None, "keys": [], "bucket": None}
 
     class Handler(BaseHTTPRequestHandler):
         def answer(self, status, body=None):
@@ -43,6 +43,8 @@ def server():
             if self.path.startswith("/api/0/settings/"):
                 return self.answer(404, {})  # Read by other items of the menu
             state["keys"].append(self.headers.get("Authorization"))
+            if state["fail_read"]:
+                return self.answer(state["fail_read"], {})
             path, _, rest = self.path.partition("/events")
             assert path == "/api/0/buckets/aw-stopwatch"
             if state["events"] is None:
@@ -50,7 +52,7 @@ def server():
             if rest.startswith("/"):
                 found = [e for e in state["events"] if str(e["id"]) == rest[1:]]
                 return self.answer(200, found[0]) if found else self.answer(404, None)
-            self.answer(
+            return self.answer(
                 200, sorted(state["events"], key=lambda e: e["timestamp"], reverse=True)
             )
 
@@ -73,7 +75,7 @@ def server():
                 else:
                     event["id"] = len(state["events"]) + 1
                 state["events"].append(event)
-            self.answer(200)
+            return self.answer(200)
 
         def log_message(self, *args):
             pass
@@ -228,6 +230,17 @@ def test_enter_goes_on_with_the_last_label_and_its_tags(app, tray, server):
     assert data == {"running": True, "label": "last", "tags": ["work"]}
 
 
+def test_running_label_is_not_offered_again(app, tray, server):
+    server["events"] = [
+        timer(1, "earlier", 90, running=False),
+        timer(2, "Report", 60, running=False),
+        timer(3, "Report", 5),
+    ]
+    open_menu(app, tray)
+    combo = choose_start(tray).findChild(QComboBox)
+    assert [combo.itemText(i) for i in range(combo.count())] == ["earlier"]
+
+
 def test_typed_label_is_not_completed_to_an_earlier_one(app, tray, server):
     server["events"] = [timer(1, "Report for Bo", 60, running=False, tags=["work"])]
     open_menu(app, tray)
@@ -255,7 +268,7 @@ def test_odd_labels_fit_in_the_menu(app, tray, server, label, text):
 
 
 @pytest.mark.parametrize(
-    "events", [{}, [1], [{"id": 1}], [{"id": 1, "timestamp": "x", "data": {}}]]
+    "events", [{}, [1], [{"id": 1}], [{"id": 1, "timestamp": "x", "data": {"running": True}}]],
 )
 def test_unreadable_answers_show_no_timer(app, tray, server, events):
     with patch("aw_qt.stopwatch.json.loads", return_value=events):
@@ -263,6 +276,14 @@ def test_unreadable_answers_show_no_timer(app, tray, server, events):
         server["events"] = []
         settle(app, tray)
     assert tray._stopwatch._stop_actions == {}
+
+
+@pytest.mark.parametrize("status", [401, 500])
+def test_timers_stay_in_the_menu_when_reading_fails(app, tray, server, status):
+    server["events"] = [timer(1, "Report", 3)]
+    open_menu(app, tray)
+    server["fail_read"] = status
+    assert [a.text() for a in open_menu(app, tray)] == ["Stop “Report” (0:03)"]
 
 
 def test_failure_to_save_is_shown_and_the_timer_stays(app, tray, server):
@@ -322,3 +343,24 @@ def test_nothing_is_written_to_another_users_server(app, tray, server):
         settle(app, tray)
     assert refusal.call_count == 2
     assert json.dumps(server["events"]) == before
+
+
+def test_open_dialog_does_not_write_to_another_users_server(app, tray, server):
+    dialog = choose_start(tray)
+    tray.manager.foreign_server_port = server["port"]
+    with patch.object(tray, "_show_refusal") as refusal:
+        QTest.keyClicks(dialog.findChild(QLineEdit), "Report")
+        QTest.keyClick(dialog, Qt.Key.Key_Return)
+        settle(app, tray)
+    refusal.assert_called_once()
+    assert server["events"] is None
+    assert server["keys"] == []  # not even asked
+
+
+def test_another_users_timers_are_not_shown(app, tray, server):
+    server["events"] = [timer(1, "theirs", 3)]
+    tray.manager.foreign_server_port = server["port"]
+    with patch.object(tray, "_show_refusal") as refusal:
+        assert open_menu(app, tray) == []
+    refusal.assert_not_called()  # opening the menu is no reason for a message
+    assert server["keys"] == []
