@@ -51,6 +51,7 @@ from .manager import (
 )
 from .profile import DEFAULT_PROFILE, TESTING_PROFILE
 from .serverport import bind_error, describe_bind_error
+from .stopwatch import StopwatchMenu
 from .wayland import GNOME_EXTENSION_URL, check_gnome_extension
 
 logger = logging.getLogger(__name__)
@@ -304,6 +305,41 @@ def _show_warning(parent: Optional[QWidget], text: str) -> None:
     box.show()
 
 
+def _server_auth(manager: Manager, profile: str, port: int) -> Optional[Tuple[str, str]]:
+    """Address and API key of the server we started, if it has a key."""
+    # Resolve at click time so rotating the key does not require a tray restart.
+    # Never hand a Rust credential to a Python or ambiguously selected server.
+    with manager._notify_lock:
+        servers = [
+            module for module in manager.modules
+            if module.started and module.name in ("aw-server", "aw-server-rust")
+        ]
+        preparing = any(
+            name in manager._starting
+            for name in ("aw-server", "aw-server-rust")
+        )
+    auth = None
+    if (
+        not preparing
+        and len(servers) == 1
+        and servers[0].name == "aw-server-rust"
+        # The public /info probe cannot establish an adopted listener's identity.
+        and not getattr(servers[0], "_external_server", False)
+        and servers[0].is_alive()
+    ):
+        auth = dashboard_auth(profile, port)
+        if auth and getattr(servers[0], "dashboard_endpoint", None) != (
+            profile, auth[0], port
+        ):
+            # Config edits cannot redirect a running child's credential.
+            auth = None
+        owned = getattr(servers[0], "dashboard_listener_owned", None)
+        if auth and callable(owned) and not owned():
+            # Launch identity is not listener ownership.
+            auth = None
+    return auth
+
+
 class TrayIcon(QSystemTrayIcon):
     MAX_AUTO_RESTARTS = 3
     RESTART_WINDOW_SECONDS = 600  # 10 minutes
@@ -353,7 +389,8 @@ class TrayIcon(QSystemTrayIcon):
         # On macOS, Qt 6.10 requests to "localhost" never reach a server that
         # listens on 127.0.0.1 only, as ours do. They time out instead.
         api_host = "127.0.0.1" if sys.platform == "darwin" else "localhost"
-        self._settings_url = f"http://{api_host}:{port}/api/0/settings"
+        self._api_url = f"http://{api_host}:{port}/api/0"
+        self._settings_url = f"{self._api_url}/settings"
         self.activated.connect(self.on_activated)
 
         self._build_rootmenu()
@@ -621,37 +658,25 @@ class TrayIcon(QSystemTrayIcon):
         # Always reflect the real state, the toggle may have failed
         self._refresh_autostart_action(force=True)
 
+    def _api_server(self) -> Tuple[str, Optional[str]]:
+        """URL of our server's API, and the key for it if it has one."""
+        auth = _server_auth(self.manager, self.profile, self.port)
+        if not auth:
+            return self._api_url, None
+        # The key is for exactly this address, see dashboard_auth
+        address, key = auth
+        host = f"[{address}]" if ":" in address else address
+        return f"http://{host}:{self.port}/api/0", key
+
+    def _refuse_foreign_server(self) -> bool:
+        """Say so and return True if the server on our port is another user's."""
+        if self.manager.foreign_server_port is None:
+            return False
+        self._show_refusal()
+        return True
+
     def _open_dashboard(self) -> None:
-        # Resolve at click time so rotating the key does not require a tray restart.
-        # Never hand a Rust credential to a Python or ambiguously selected server.
-        with self.manager._notify_lock:
-            servers = [
-                module for module in self.manager.modules
-                if module.started and module.name in ("aw-server", "aw-server-rust")
-            ]
-            preparing = any(
-                name in self.manager._starting
-                for name in ("aw-server", "aw-server-rust")
-            )
-        auth = None
-        if (
-            not preparing
-            and len(servers) == 1
-            and servers[0].name == "aw-server-rust"
-            # The public /info probe cannot establish an adopted listener's identity.
-            and not getattr(servers[0], "_external_server", False)
-            and servers[0].is_alive()
-        ):
-            auth = dashboard_auth(self.profile, self.port)
-            if auth and getattr(servers[0], "dashboard_endpoint", None) != (
-                self.profile, auth[0], self.port
-            ):
-                # Config edits cannot redirect a running child's credential.
-                auth = None
-            owned = getattr(servers[0], "dashboard_listener_owned", None)
-            if auth and callable(owned) and not owned():
-                # Launch identity is not listener ownership.
-                auth = None
+        auth = _server_auth(self.manager, self.profile, self.port)
         url = self.root_url
         if auth:
             address, key = auth
@@ -665,6 +690,16 @@ class TrayIcon(QSystemTrayIcon):
     def on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self._open_dashboard()
+
+    def _add_stopwatch(self, menu: QMenu) -> None:
+        self._stopwatch = StopwatchMenu(
+            menu,
+            self._api_server,
+            lambda: self.manager.foreign_server_port is not None,
+            self._refuse_foreign_server,
+            parent=self,
+            window=self._parent,
+        )
 
     def _build_rootmenu(self) -> None:
         menu = QMenu(self._parent)
@@ -694,6 +729,8 @@ class TrayIcon(QSystemTrayIcon):
             self._gnome_action.setVisible(False)
 
         menu.addSeparator()
+
+        self._add_stopwatch(menu)
 
         modulesMenu = menu.addMenu("Modules")
         self._build_modulemenu(modulesMenu)

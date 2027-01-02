@@ -27,6 +27,7 @@ def make_tray(module, manager, timestamps=None):
         root_url="http://localhost:5600",
         testing=True,
         _build_modulemenu=MagicMock(),
+        _add_stopwatch=MagicMock(),
         _on_notify_toggled=MagicMock(),
         _refresh_notify_action=MagicMock(),
         _refresh_support_action=MagicMock(),
